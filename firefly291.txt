@@ -1,0 +1,1865 @@
+#!/usr/bin/env bash
+# 流萤 2.9.1 • 默认账号，Termux 交互式 Bash
+# source 此文件安装并启用当前会话。也支持 bash 此文件 install / start / rollback / remove
+# 只为 ~/SillyTavern 下的 node server.js 添加 --require，不修改原项目和其他插件。
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    if [[ $- != *i* || $(type -t node || :) != file && ${BASH_ALIASES[node]-} != firefly_sillytavern_290 ]]; then
+        printf '%s\n' '请在交互式 Bash 中安装。若已有自定义 node 别名或函数，请保留原配置，勿覆盖。' >&2
+        return 1
+    fi
+    if command bash "${BASH_SOURCE[0]}" install; then
+        . "$HOME/.firefly290/termux.bash"
+    else
+        return 1
+    fi
+    return 0
+fi
+set -eu
+mask=$(umask)
+umask 077
+root="$HOME/SillyTavern"
+base="$root/data/default-user/extensions"
+dst="$base/firefly-scroll"
+action="${1:-install}"
+case "$action" in
+   start) shift;;
+   install|rollback|remove) ;;
+   *) echo '支持 install、start、rollback、remove。' >&2; exit 1;;
+esac
+[[ -d "$base" && -f "$root/server.js" ]] || { echo '没有找到 ~/SillyTavern 或默认用户扩展目录。' >&2; exit 1; }
+cd "$root"
+if [[ $action == start || $action == install ]]; then
+    reason=''
+    if [[ ! -f public/script.js ]] || [[ $(sha256sum public/script.js | cut -d' ' -f1) != 15ad29a59661c26beabdd79d1423c132a92524f8cb1a3c487b382621892fafff ]]; then
+        reason='酒馆主程序版本不匹配'
+    elif [[ -f "$dst/manifest.json" ]] && node -e '
+       const [a,b,c]=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version.split(".").map(Number);
+       process.exit(a>2||a===2&&(b>9||b===9&&c>1)?0:1)' "$dst/manifest.json"; then
+        reason='已安装更高版本'
+    fi
+    if [[ -n "$reason" ]]; then
+        echo "流萤 · $reason，未覆盖。" >&2
+        if [[ $action == start ]]; then umask "$mask"; exec node server.js "$@"; fi
+        exit 1
+    fi
+    node -e "require.resolve('express')" || { echo '请先安装酒馆依赖。' >&2; exit 1; }
+fi
+stage=$(mktemp -d "$HOME/.firefly-stage-XXXXXXXX")
+trap 'rm -f "$stage"/{pre.cjs,termux.bash,manifest.json,index.js}; rmdir "$stage" 2>/dev/null || true' EXIT
+cat > "$stage/termux.bash" <<'END_TERMINAL'
+# Firefly Scroll 2.9.0 - interactive Bash only. No global Node options.
+[[ $- == *i* ]] || return 0
+if [[ ${BASH_ALIASES[node]-} == firefly_sillytavern_290 ]]; then return 0; fi
+if [[ $(type -t node || :) != file ]] || type -t firefly_sillytavern_290 >/dev/null; then
+    printf '%s\n' '流萤 · 已有 node 别名、函数或命令冲突，保留原配置，自动接入已跳过。' >&2
+    return 0
+fi
+firefly_sillytavern_290() {
+    if [[ $# == 1 && $1 == server.js && . -ef "$HOME/SillyTavern" &&
+          -f server.js && -r "$HOME/.firefly290/pre.cjs" && -r data/default-user/extensions/firefly-scroll/index.js ]]; then
+        NODE_ENV="${NODE_ENV:-production}" command node --require "$HOME/.firefly290/pre.cjs" "$@"
+    else
+        command node "$@"
+    fi
+}
+alias node=firefly_sillytavern_290
+END_TERMINAL
+cat > "$stage/pre.cjs" <<'END_PRE'
+// Firefly 2.9.1 | local SillyTavern bootstrap only.
+'use strict';
+try {
+const path = require('node:path');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { createRequire } = require('node:module');
+const root = process.cwd();
+if (path.resolve(process.argv[1] || '') !== path.join(root, 'server.js')) return;
+const manifest = JSON.parse(fs.readFileSync(path.join(root,'data/default-user/extensions/firefly-scroll/manifest.json'),'utf8'));
+if (manifest.author !== 'Firefly Scroll' || manifest.version !== '2.9.1') return;
+const pub = path.join(root, 'public');
+const file = path.join(pub, 'script.js');
+const original = fs.readFileSync(file, 'utf8');
+const hash = crypto.createHash('sha256').update(original).digest('hex');
+if (hash !== '15ad29a59661c26beabdd79d1423c132a92524f8cb1a3c487b382621892fafff') {
+    throw new Error('酒馆脚本与 591f1ebe6 不一致，本次使用普通模式。');
+}
+const needle = "    chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });";
+if (original.split(needle).length !== 2) throw new Error('滚动函数版本不匹配。');
+// Only transform the known 1.2.1 build. The default user route must first
+// authorize and select the file. Never serve a private file from a public URL.
+const baiUrl='/scripts/extensions/third-party/ST-BaiBai-Tools/dist/index.js';
+const extDir=path.join(root,'data','default-user','extensions');
+const globalFile=path.join(pub,baiUrl);
+const userFile=path.join(extDir,'ST-BaiBai-Tools','dist','index.js');
+const digest='391dd4b32fa9d37af9c9738fb371cbc777c4b7f4c850d959d508396cbe8c5bca';
+function checked(filename){
+    try{
+        const stat=fs.statSync(filename);
+        if(!stat.isFile()||stat.size>2200000)return null;
+        const src=fs.readFileSync(filename,'utf8').replace(/\r\n/g,'\n');
+        return crypto.createHash('sha256').update(src).digest('hex')===digest?src:null;
+    }catch{return null}
+}
+const selected=fs.existsSync(globalFile)?globalFile:userFile;
+const state=checked(selected)?'ok':fs.existsSync(selected)?'different':'missing';
+console.log('流萤 · 柏宝箱'+(state==='ok'?(selected===globalFile?'全局目录已匹配':'用户目录已匹配'):state==='different'?'构建未匹配，使用原功能':'未找到支持目录中的文件'));
+// Restrict to the exact embedded Sortable builds. No global event prototypes or CSS changes.
+function ffPanelRuntime(id, add, remove, block) {
+    let on=false, registered=false, running=false, delayed=0, accepted=0;
+    function sync() {
+        const need=!on||running;
+        if(need===registered)return;
+        (need?add:remove)(document,'touchmove',block);
+        registered=need;
+    }
+    const api=Object.freeze({
+        set(value){on=value===true;sync()},
+        get on(){return on},
+        stats(){return [delayed,accepted]},
+        begin(){running=true;sync()},
+        end(){running=false;sync()},
+        defer(el,touch,ms) {
+            if(!on||!touch||!(ms>0)||!el?.closest?.('#completion_prompt_manager,#completion_prompt_manager_list,#extensions_settings,#extensions_settings2,#rm_extensions_block'))return false;
+            delayed++;
+            return true;
+        },
+        accept(){accepted++}
+    });
+    sync();
+    const key=Symbol.for('firefly.panel.283.'+id);
+    window[key]=api;
+    document.dispatchEvent(new Event('ff-panel-ready-283'));
+    return api;
+}
+function ffPanels(src,kind) {
+    const bai=kind==='bai';
+    if(!bai && crypto.createHash('sha256').update(src).digest('hex')!=='35a3ac147d25847bf702c9bddcaf4f65dd97e43e917cd3e25b698bef58c0d1c4')return src;
+    const [add,remove,guard,enabled,q,owner,doc,touch,row,read,target,offset,name,start,drop]=bai?
+        ['Dt','Ot','et.active||Yc','dv','"','o','s','n','r','Un','ke','rD=yl.clientX-c.left,oD=yl.clientY-c.top','_l','_triggerDragStart:function(t,n){','_nulling:function(){Vr("nulling",this)']:
+        ['XY','ZY','SZ.active||WX','lZ','`','r','o','t','n','sX','Q','ZX=qX.clientX-c.left,QX=qX.clientY-c.top','bZ','_triggerDragStart:function(e,t){','_nulling:function(){kX(`nulling`,this)'];
+    const cb='function(e){('+guard+')&&e.cancelable&&e.preventDefault()}';
+    const original=enabled+'&&'+add+'(document,'+q+'touchmove'+q+','+cb+')';
+    const mount='var __ffp283='+enabled+'&&('+ffPanelRuntime.toString()+')("'+kind+'",'+add+','+remove+','+cb+');';
+    // Preserve the original delay timer and movement threshold. Measure and arm
+    // drop-zone detection only once a long press survives cancellation.
+    const will=target+'.style['+q+'will-change'+q+']='+q+'all'+q;
+    const measure=read+'('+row+')';
+    const watch=add+'('+doc+','+q+'touchmove'+q+','+name+')';
+    const cancel=owner+'._delayedDragTouchMoveHandler';
+    const cbStart=bai?'l=function(){if(Vr("delayEnded"':'s=function(){kX(`delayEnded`';
+    const edits=[
+        [original+(bai?';':','),mount],
+        [start,start+'__ffp283.begin();'],
+        [drop,drop.replace('{','{__ffp283.end();')],
+        ['var c='+measure+';if(','var __ffHold=__ffp283.defer(i,'+touch+',a.delay),c=__ffHold?null:'+measure+';if('],
+        [offset,'__ffHold||('+offset+')'],
+        [will+','+cbStart,'__ffHold||('+will+'),'+cbStart.replace('{','{if(__ffHold){if('+target+'!=='+row+')return;__ffp283.accept();c='+measure+';'+offset+';'+will+';'+watch+';}')],
+        [watch+',','__ffHold||'+watch+','],
+        [add+'('+doc+','+q+'touchmove'+q+','+cancel+')','(__ffHold?'+doc+'.addEventListener("touchmove",'+cancel+',{passive:true}):'+add+'('+doc+','+q+'touchmove'+q+','+cancel+'))']
+    ];
+    for(const [find] of edits)if(src.indexOf(find)<0||src.indexOf(find)!==src.lastIndexOf(find))return src;
+    for(const [find,put] of edits)src=src.replace(find,()=>put);
+    return src;
+}
+
+function answer(res,filename,pass){
+    const source=checked(filename);
+    if(!source)return pass();
+    const hook='e.scrollHandler=()=>{qK(t)}',detach='function mN(){const e=gn();';
+    if(source.split(hook).length!==2||source.split(detach).length!==2)return pass();
+    const result=ffPanels(source,'bai').replace(hook,()=> 'e.scrollHandler='+"(()=>{\n    const key=Symbol.for('firefly.bai.932fffa.v1');\n    const raw=()=>{qK(t)};\n    if(!('onscrollend' in t)||t[key])return raw;\n    let on=false,pending=false,merged=0,checks=0;\n    const check=()=>{pending=false;checks++;raw()};\n    const flush=()=>{if(pending&&e.chatElement===t&&e.scrollHandler===handler)check()};\n    const handler=()=>{\n        if(!on||e.generationActive||e.generationAnchorEnabled||e.autoScrollChatElement||\n           e.pendingAutoScroll||e.autoScrollFrame||nt.streamingProcessor||nt.isGenerating()||\n           document.body.classList.contains('waifuMode')||performance.now()<Number(e.programmaticScrollUntil||0)){\n            check();\n            return;\n        }\n        pending=true;merged++;\n    };\n    const api=Object.freeze({\n        set(value){on=value===true;if(!on)flush()},\n        stats(){return [on,merged,checks]},\n        flush\n    });\n    if(!Object.isExtensible(t))return raw;\n    Object.defineProperty(t,key,{value:api,configurable:true});\n    handler.ffDetach=()=>{\n        pending=false;on=false;\n        t.removeEventListener('scrollend',flush);\n        if(t[key]===api)delete t[key];\n        document.dispatchEvent(new Event('ff-bai-271'));\n    };\n    t.addEventListener('scrollend',flush,{passive:true});\n    document.dispatchEvent(new Event('ff-bai-271'));\n    return handler;\n})()")
+        .replace(detach,()=>detach+'e.scrollHandler?.ffDetach?.();')+
+        '\nwindow[Symbol.for("firefly.bai.loaded.272")]=true;document.dispatchEvent(new Event("ff-bai-271"));\n';
+    console.log('流萤 · 已向本机页面发送柏宝箱 1.2.1 适配脚本');
+    res.set('Cache-Control','private, no-store');
+    return res.type('application/javascript').send(result);
+}
+function matchBai(req,res,pass) {
+    if(fs.existsSync(globalFile)){
+        // This is exactly the public asset express.static would send.
+        if(!insidePublic())return pass();
+        return answer(res,globalFile,pass);
+    }
+    const send=res.sendFile;
+    res.sendFile=function(name,opts,...rest){
+        res.sendFile=send;
+        const fallback=()=>send.call(res,name,opts,...rest);
+        if(typeof name!=='string'||typeof opts?.root!=='string'||rest.length||!req.user?.directories?.extensions)return fallback();
+        try{
+            if(path.resolve(opts.root,name)!==fs.realpathSync(userFile)||
+               fs.realpathSync(req.user.directories.extensions)!==fs.realpathSync(extDir))return fallback();
+        }catch{return fallback()}
+        return answer(res,userFile,fallback);
+    };
+    return pass();
+}
+function insidePublic(){
+    try{return fs.realpathSync(globalFile)===path.join(fs.realpathSync(pub),baiUrl)}catch{return false}
+}
+
+// Only run for the inspected 4.13.2 code shapes. Never write to the helper.
+const thUrl='/scripts/extensions/third-party/JS-Slash-Runner/dist/index.js';
+const thGlobal=path.join(pub,thUrl);
+const thLocal=path.join(extDir,'JS-Slash-Runner','dist','index.js');
+function thPatch(source){
+    const parts=[
+      ["}(n.content,n.useBlobUrl,n.useCleanupProtector);","}(__fireflyTH280.twin(n.content),n.useBlobUrl,n.useCleanupProtector);"],
+      ["frameElement.style.height = \\`\\${height}px\\`;",
+       "const ffApi = window.parent[Symbol.for('firefly.th.280')];\n      const ffHeight = height + 'px';\n      if (ffApi?.on && frameElement.style.height === ffHeight && !frameElement.style.getPropertyPriority('height')) { ffApi.count(0); return; }\n      frameElement.style.height = ffHeight;"],
+      ["return { ...getContext(), getContext };",
+       "const ffApi = window.parent[Symbol.for('firefly.th.280')];\n    if (ffApi?.on) { ffApi.count(1); return { ...SillyTavern.getContext(), writeExtensionField: _th_impl.writeExtensionField, getContext }; }\n    return { ...getContext(), getContext };"],
+      ["e.value.get(t)?.push({level:n===`log`?`info`:n,message:r.map(String).join(``),timestamp:Date.now()})",
+       "__fireflyTH280.append(e.value,t,{level:n===`log`?`info`:n,message:r.map(String).join(``),timestamp:Date.now()})"],
+      ["[...e.addedNodes.values()].filter(e=>e.nodeType===Node.ELEMENT_NODE).some(e=>{let t=e;return t.id===`qr--bar`&&t.children.length>0||t.classList?.contains(`qr--button`)||t.classList?.contains(`qr--buttons`)})||[...e.removedNodes.values()].filter(e=>e.nodeType===Node.ELEMENT_NODE).some(e=>{let t=e;return t.id===`qr--bar`||t.classList?.contains(`qr--buttons`)})",
+       "__fireflyTH280.on?__fireflyTH280.qr(e):($original)"]
+    ];
+    if(source.includes('__fireflyTH280')||!source.includes('const getContext = () => {')||
+       !source.includes('...SillyTavern.getContext(), writeExtensionField: _th_impl.writeExtensionField')||
+       !source.includes('function measureAndPost()')||!source.includes('iframe_logs'))return;
+    source=ffPanels(source,'th');
+    for(const [a,b] of parts){
+        const pos=source.indexOf(a);
+        if(pos<0||source.indexOf(a,pos+1)>=0)return;
+        source=source.replace(a,()=>b.replace('$original',()=>a));
+    }
+    return '('+thRuntime.toString()+')();\nconst __fireflyTH280=window[Symbol.for("firefly.th.280")];\n'+source;
+}
+function thRuntime(){
+    const key=Symbol.for('firefly.th.280');
+    if(window[key])return;
+    let enabled=false;
+    let ttActive = null, ttId='', ttMode='', ttVersion='';
+    function ttMatch(src){
+        if (typeof src !== 'string' || src.length < 10000 || src.length > 16000000) return src;
+        const head=src.slice(0,1600);
+        if (!head.includes("const API_NAME = '__twintailPlugin__';") ||
+            !head.includes("const FALLBACK_LAUNCHER_ID = 'twintail-floating-fab';") ||
+            !/const SCRIPT_NAME = '双马尾插件 v\d+\.\d+\.\d+';/.test(head)) return src;
+        try {
+            if (ttActive===false) return src;
+            if (ttActive===null) {
+                const saved=JSON.parse(localStorage.getItem('firefly.scroll.v1'));
+                if(saved?.enabled===false || saved?.twin===false) return src;
+                const disabled=window.SillyTavern?.getContext?.()?.extensionSettings?.disabledExtensions;
+                if(Array.isArray(disabled)&&disabled.some(v=>/(?:^|\/)firefly-scroll$/.test(v)))return src;
+            }
+            const version=/const VERSION = '(\d+\.\d+\.\d+)';/.exec(head)?.[1];
+            if(!version || src.includes('__ffTw282') || !head.includes('const INSTANCE_ID = ')) return src;
+            const ready='const mounted = registerLauncher();';
+            const rp=src.lastIndexOf(ready);
+            if(rp<0 || src.indexOf(ready)!==rp)return src;
+            // Fingerprint only the local functions touched. No version-wide replacements.
+            function fp(str){
+                let h=2166136261;
+                for(let k=0;k<str.length;k++)h=Math.imul(h^str.charCodeAt(k),16777619);
+                return h>>>0;
+            }
+            const edits=[], labels=[];
+            const plan=(version==='5.6.30' ? [[5137602,1762804694,[[634628,634650,"let __ffTw282Py; function __ffTw282P(){return __ffTw282Py ??= "],[734743,734743,"}"],[1343769,1343786,"__ffTw282P()[ch]"],[5050290,5050304,"get TA_PINYIN_MAP(){return __ffTw282P();},"],[735868,735896,"let __ffTw282Zy; function __ffTw282Z(){if(__ffTw282Zy)return __ffTw282Zy;const TA_ZHUYIN_MASK_ROWS = "],[772928,772928,"return __ffTw282Zy={TA_ZHUYIN_MASK_ROWS,TA_ZHUYIN_MANUAL_MAP,TA_ZHUYIN_RESTORE_PAIRS,TA_ZHUYIN_MANUAL_ZY_TO_HAN};}"],[775128,775211,"if (!Array.isArray(autoPairs) || !autoPairs.length) return __ffTw282Z().TA_ZHUYIN_RESTORE_PAIRS;"],[775642,775687,"for (const pair of __ffTw282Z().TA_ZHUYIN_RESTORE_PAIRS) {"],[1342793,1342831,"if (__ffTw282Z().TA_ZHUYIN_MANUAL_MAP.has(plain)) {"],[1342887,1342926,"return __ffTw282Z().TA_ZHUYIN_MANUAL_MAP.get(plain);"],[1344384,1344479,"if (__ffTw282Z().TA_ZHUYIN_MANUAL_ZY_TO_HAN.has(zyStr) && __ffTw282Z().TA_ZHUYIN_MANUAL_ZY_TO_HAN.get(zyStr) !== plain) {"],[5050360,5050380,"get TA_ZHUYIN_MASK_ROWS(){return __ffTw282Z().TA_ZHUYIN_MASK_ROWS;},"],[3036558,3036588,"function __ffTw282Clip1(){return "],[3229454,3229454,"}"],[4673947,4673968,"__ffTw282Clip1()"],[3229460,3229490,"function __ffTw282Clip2(){return "],[3760507,3760507,"}"],[4673994,4674015,"__ffTw282Clip2()"],[3760513,3760543,"function __ffTw282Clip3(){return "],[4665072,4665072,"}"],[4674041,4674062,"__ffTw282Clip3()"]],{"    function mountFallbackLauncher() {":5012111,"    function syncQrAndMenuIndicators() {":2626993,"    function ensureDesktopFloatingVisible() {":2633244,"    function syncLauncherAppearance() {":2529115,"    function mountConfigPanel() {":4829586}],[5084273,769446105,[[626194,626216,"let __ffTw282Py; function __ffTw282P(){return __ffTw282Py ??= "],[726309,726309,"}"],[1324695,1324712,"__ffTw282P()[ch]"],[4998793,4998807,"get TA_PINYIN_MAP(){return __ffTw282P();},"],[727421,727449,"let __ffTw282Zy; function __ffTw282Z(){if(__ffTw282Zy)return __ffTw282Zy;const TA_ZHUYIN_MASK_ROWS = "],[764469,764469,"return __ffTw282Zy={TA_ZHUYIN_MASK_ROWS,TA_ZHUYIN_MANUAL_MAP,TA_ZHUYIN_RESTORE_PAIRS,TA_ZHUYIN_MANUAL_ZY_TO_HAN};}"],[766624,766707,"if (!Array.isArray(autoPairs) || !autoPairs.length) return __ffTw282Z().TA_ZHUYIN_RESTORE_PAIRS;"],[767127,767172,"for (const pair of __ffTw282Z().TA_ZHUYIN_RESTORE_PAIRS) {"],[1323742,1323780,"if (__ffTw282Z().TA_ZHUYIN_MANUAL_MAP.has(plain)) {"],[1323834,1323873,"return __ffTw282Z().TA_ZHUYIN_MANUAL_MAP.get(plain);"],[1325296,1325391,"if (__ffTw282Z().TA_ZHUYIN_MANUAL_ZY_TO_HAN.has(zyStr) && __ffTw282Z().TA_ZHUYIN_MANUAL_ZY_TO_HAN.get(zyStr) !== plain) {"],[4998861,4998881,"get TA_ZHUYIN_MASK_ROWS(){return __ffTw282Z().TA_ZHUYIN_MASK_ROWS;},"],[2990323,2990353,"function __ffTw282Clip1(){return "],[3183219,3183219,"}"],[4627527,4627548,"__ffTw282Clip1()"],[3183224,3183254,"function __ffTw282Clip2(){return "],[3714271,3714271,"}"],[4627573,4627594,"__ffTw282Clip2()"],[3714276,3714306,"function __ffTw282Clip3(){return "],[4618835,4618835,"}"],[4627619,4627640,"__ffTw282Clip3()"]],{"    function mountFallbackLauncher() {":4961393,"    function syncQrAndMenuIndicators() {":2585103,"    function ensureDesktopFloatingVisible() {":2591227,"    function syncLauncherAppearance() {":2488878,"    function mountConfigPanel() {":4781082}]].find(row=>row[0]===src.length && fp(src)===row[1]) : null);
+            function section(begin,end,sum,tag,patch){
+                const hint=plan?.[3]?.[begin];
+                const pos=hint??src.indexOf(begin);
+                if(!src.startsWith(begin,pos))return;
+                if(pos<0 || (!hint && src.indexOf(begin,pos+1)!==-1))return;
+                const to=src.indexOf(end,pos+begin.length);
+                if(to<0 || to-pos>320000)return;
+                const block=src.slice(pos,to).replace(/\r\n/g,'\n');
+                if(fp(block)!==sum)return;
+                const next=patch(block);
+                if(next && next!==block) {edits.push([pos,to,next]);labels.push(tag);}
+            }
+            section('    function mountFallbackLauncher() {','    function toolbarApi() {',3551746009,'触摸',b=>
+                b.replace(/doc\.(add|remove)EventListener\('touch(move|end|cancel)',/g,"button.$1EventListener('touch$2',"));
+            section('    function syncQrAndMenuIndicators() {','    function mountDirectQrAndMenuButtons() {',2292165700,'快捷栏',b=>
+                b.replace('qrBtn.textContent =','const __ffTw282Text =').replace('qrBtn.title =','const __ffTw282Title =')
+                .replace('qrBtn.style.borderColor =',"if(qrBtn.textContent!==__ffTw282Text)qrBtn.textContent=__ffTw282Text;\n            if(qrBtn.title!==__ffTw282Title)qrBtn.title=__ffTw282Title;\n            qrBtn.style.borderColor ="));
+            section('    function ensureDesktopFloatingVisible() {','    function getCleanFetch() {',2245476367,'巡检',b=>
+                '    const __ffTw282Last = new WeakMap();\n'+
+                '    function __ffTw282Check(btn,w,h){if(btn.ownerDocument.hidden)return false;const x=btn.style.left,y=btn.style.top,size=btn.style.getPropertyValue("--ufi-fab-size"),t=Date.now(),p=__ffTw282Last.get(btn);if(p&&p.x===x&&p.y===y&&w===p.w&&h===p.h&&size===p.size&&t>=p.t&&t-p.t<30000)return false;__ffTw282Last.set(btn,{x,y,w,h,size,t});return true;}\n'+
+                b.replace("!existing.classList.contains('ufi-dragging')","!existing.classList.contains('ufi-dragging') && __ffTw282Check(existing,vw,vh)"));
+            section('    function syncLauncherAppearance() {','    function getUiEntriesState() {',1907355009,'图标',b=>
+                b.replace(/^            btn\.dataset\.(uiTheme|perf|state|gen|alert|upd) = (.+);$/gm,"            { const __ffTw282Val=$2;if(btn.dataset.$1!==__ffTw282Val)btn.dataset.$1=__ffTw282Val; }")
+                .replace('btn.title = (runtime.launcherGen','const __ffTw282Hint = (runtime.launcherGen')
+                .replace('+ clickHint;', '+ clickHint;\n            if(btn.title!==__ffTw282Hint)btn.title=__ffTw282Hint;'));
+            if(version==='5.6.30'){
+                section('    function mountConfigPanel() {','    function openConfigPanel() {',2351061724,'面板',b=>
+                    b.replace("if (panel === runtime.panel) syncConfigPanelViewport();","if (panel === runtime.panel && panel.classList.contains('visible')) syncConfigPanelViewport();")
+                     .replace("syncConfigPanelViewport();\n        syncConfigPanel();\n        return true;","syncConfigPanelViewport();\n        return true;"));
+                // Keep the original asset literals, lookups and debug accessors. Defer allocation only.
+                if(plan){edits.push(...plan[2]);labels.push('按需加载');}
+            }
+            if (!edits.length) return src;
+            const signal="try { window.parent[Symbol.for('firefly.th.280')]?.ttReady?.(INSTANCE_ID,VERSION,"+ JSON.stringify(labels.join('、')) +"); } catch(_){}";
+            edits.push([rp,rp+ready.length,ready+'\n        '+signal]);
+            edits.sort((a,b)=>a[0]-b[0]);
+            let cursor=0;
+            const chunks=[];
+            for(const [from,to,text] of edits){
+                if(from<cursor)return src;
+                chunks.push(src.slice(cursor,from),text);
+                cursor=to;
+            }
+            chunks.push(src.slice(cursor));
+            return chunks.join('');
+        } catch (_) { return src; }
+    }
+    const tally=[0,0,0,0,0];
+    const api=Object.freeze({
+        twin:ttMatch,
+        ttSet(v){ttActive=v===true},
+        ttReady(id,v,enabled){
+            if(typeof id!=='string'||typeof v!=='string'||typeof enabled!=='string')return;
+            ttId=id;ttVersion=v;ttMode=enabled;
+            document.dispatchEvent(new Event('ff-tt-ready-282'));
+        },
+        ttStatus(){
+            const live=window.__twintailPlugin__;
+            return live && !live.isTaCoreKernel && live.version ?
+                [String(live.version),ttId&&live.instanceId===ttId&&ttVersion===String(live.version)?ttMode:''] : null;
+        },
+        set(v){enabled=v===true},
+        get on(){return enabled},
+        stats(){return tally.slice()},
+        count(i){if(i===0||i===1)tally[i]++},
+        append(map,id,row){
+            let list=map.get(id);
+            if(!list)return;
+            tally[4]++;
+            if(enabled&&list.length>=256){
+                const removed=list.length-192;
+                // Swap in batches rather than shifting a Vue array on each log.
+                list=list.slice(removed);
+                list.push(row);
+                map.set(id,list);
+                tally[2]+=removed;
+                return;
+            }
+            list.push(row);
+        },
+        qr(m){
+            tally[3]++;
+            for(let j=0;j<2;j++){
+                const list=j?m.removedNodes:m.addedNodes;
+                for(let i=0;i<list.length;i++){
+                    const el=list[i];
+                    if(el.nodeType!==1)continue;
+                    if((el.id==='qr--bar'&&(j||el.children.length))||
+                       (!j&&el.classList?.contains('qr--button'))||el.classList?.contains('qr--buttons'))return true;
+                }
+            }
+            return false;
+        }
+    });
+    Object.defineProperty(window,key,{value:api});
+    document.dispatchEvent(new Event('ff-th-280'));
+}
+function answerTh(res,filename,pass){
+    let result;
+    try{
+        const base=path.dirname(path.dirname(filename));
+        const real=fs.realpathSync(base);
+        if(fs.realpathSync(filename)!==path.join(real,'dist','index.js')||
+           fs.realpathSync(path.join(base,'manifest.json'))!==path.join(real,'manifest.json')||
+           fs.statSync(filename).size>2500000)return pass();
+        const info=JSON.parse(fs.readFileSync(path.join(base,'manifest.json'),'utf8'));
+        if(info.version==='4.13.2'&&info.js==='dist/index.js')
+            result=thPatch(fs.readFileSync(filename,'utf8').replace(/\r\n/g,'\n'));
+    }catch{}
+    if(!result){
+        console.log('流萤 · 酒馆助手版本或代码未匹配，沿用原文件。');
+        return pass();
+    }
+    console.log('流萤 · 酒馆助手 4.13.2 已匹配，已发送本机适配。');
+    res.set('Cache-Control','private, no-store');
+    return res.type('application/javascript').send(result);
+}
+function matchTh(req,res,pass){
+    if(fs.existsSync(thGlobal)){
+        try{if(fs.realpathSync(thGlobal)!==path.join(fs.realpathSync(pub),thUrl))return pass()}catch{return pass()}
+        return answerTh(res,thGlobal,pass);
+    }
+    const send=res.sendFile;
+    res.sendFile=function(name,opts,...rest){
+        res.sendFile=send;
+        const fallback=()=>send.call(res,name,opts,...rest);
+        if(typeof name!=='string'||typeof opts?.root!=='string'||rest.length||!req.user?.directories?.extensions)return fallback();
+        try{
+            if(path.resolve(opts.root,name)!==fs.realpathSync(thLocal)||
+               fs.realpathSync(req.user.directories.extensions)!==fs.realpathSync(extDir)||
+               fs.realpathSync(thLocal)!==path.join(fs.realpathSync(extDir),'JS-Slash-Runner','dist','index.js'))return fallback();
+        }catch{return fallback()}
+        return answerTh(res,thLocal,fallback);
+    };
+    return pass();
+}
+
+// Modify only the pinned core's native drawer options, never jQuery globally.
+const drawerCall = '        drawerContent.stop().slideToggle({';
+const drawerOK = original.split(drawerCall).length === 2;
+const withDrawer = !drawerOK ? original : original.replace(drawerCall, () => drawerCall + `
+            ...(this.closest('#extensions_settings,#extensions_settings2') &&
+                document.getElementById('ff-scroll-panel')?.hasAttribute('data-ff-instant')
+                ? { duration: 0 } : {}),`);
+const changed = withDrawer.replace(needle, () => "    // Firefly reading trial. Keep the original listener and all other scroll\n    // subscribers. Only coalesce the bottom check while reading old messages.\n    let ffReadOn = false, ffPending = false, ffMerged = 0, ffChecks = 0;\n    const ffFlush = () => {\n        chatElementScroll[Symbol.for('firefly.bai.932fffa.v1')]?.flush();\n        if (!ffPending) return;\n        ffPending = false;\n        ffChecks++;\n        chatScrollHandler();\n    };\n    const ffOnScroll = () => {\n        if (ffReadOn && !power_user.waifuMode && !streamingProcessor && !isGenerating()) {\n            ffPending = true;\n            ffMerged++;\n            return;\n        }\n        ffPending = false;\n        ffChecks++;\n        chatScrollHandler();\n    };\n    const ffKey = Symbol.for('firefly.read.591f1ebe6.v1');\n    if ('onscrollend' in chatElementScroll && !chatElementScroll[ffKey]) {\n        chatElementScroll.addEventListener('scrollend', ffFlush, { passive: true });\n        eventSource.on(event_types.GENERATION_STARTED, ffFlush);\n        window.addEventListener('pagehide', ffFlush);\n        document.addEventListener('visibilitychange', () => { if (document.hidden) ffFlush(); });\n        Object.defineProperty(chatElementScroll, ffKey, {value: Object.freeze({\n            launcher:'2.9.1', extDrawer:__DRAWER__, baiBuild:'__BUILD_STATE__',\n            set(on) {\n                ffReadOn = on === true;\n                if (!ffReadOn) ffFlush();\n            },\n            stats() { return [ffReadOn, ffMerged, ffChecks]; }\n        })});\n        document.dispatchEvent(new Event('ff-reader-ready-27'));\n        chatElementScroll.addEventListener('scroll', ffOnScroll, { passive: true });\n    } else {\n        chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });\n    }".replace('__BUILD_STATE__',state).replace('__DRAWER__',String(drawerOK)));
+const express = createRequire(path.join(root, 'server.js'))('express');
+const factory = express.static;
+// Wrap only the public-directory middleware at construction. All requests
+// still run through ST's ordinary authentication, whitelist and session logic.
+express.static = function (dir, ...options) {
+    const normal = factory.call(this, dir, ...options);
+    if (typeof dir !== 'string' || path.resolve(dir) !== pub) return normal;
+    express.static = factory;
+    console.log('流萤 · 2.9.1 正式版已加载，沿用浏览器中的设置。');
+    return function fireflyStatic(req, res, next) {
+        if(req.method==='GET'&&req.path===thUrl&&['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress)){
+            return matchTh(req,res,()=>normal(req,res,next));
+        }
+        if(req.method==='GET'&&req.path===baiUrl&&['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress)){
+            return matchBai(req,res,()=>normal(req,res,next));
+        }
+        if (req.method !== 'GET' || req.path !== '/script.js' ||
+            !['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress)) {
+            return normal(req, res, next);
+        }
+        res.set('Cache-Control', 'private, no-store');
+        res.type('application/javascript').send(changed);
+    };
+};} catch (error) {
+    console.warn('流萤 · 跳过启动适配，保留酒馆原逻辑。',error.message);
+}
+END_PRE
+cat > "$stage/manifest.json" <<'END_INFO'
+{
+  "display_name": "流萤 · 列表增强",
+  "loading_order": 150,
+  "requires": [],
+  "optional": [],
+  "js": "index.js?ver=2.9.1",
+  "author": "Firefly Scroll",
+  "version": "2.9.1",
+  "auto_update": false
+}
+END_INFO
+cat > "$stage/index.js" <<'END_CLIENT'
+// Firefly Scroll 2.9.1 | Local UI only. No imports or network access.
+(() => {
+    'use strict';
+    if (document.getElementById('ff-scroll-panel')) return;
+    const mount = document.querySelector('#extensions_settings, #extensions_settings2');
+    if (!mount) return;
+    const key = 'firefly.scroll.v1';
+    const defaults = { enabled:true, twin:true, panelTouch:true, extLight:true, extInstant:true, chat:true, space:true, layers:false, sizing:false, guard:true, regex:true, mode:'balanced', exclude:'', paint:'off', quick:false };
+    let cfg = {...defaults};
+    try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        for (const k of Object.keys(defaults)) {
+            if (typeof saved?.[k] === typeof defaults[k]) cfg[k] = saved[k];
+        }
+    } catch {}
+    const limits = {safe:60, balanced:24, fast:10};
+    if (!Object.keys(limits).includes(cfg.mode)) cfg.mode = 'balanced';
+    if(cfg.paint!=='always')cfg.paint='off';
+    const ok = window.CSS?.supports('content-visibility:auto') &&
+        CSS.supports('contain-intrinsic-block-size:auto 50px') &&
+        CSS.supports('selector(:has(*))') && window.WeakRef && window.IntersectionObserver && window.ResizeObserver;
+    const panel = document.createElement('details');
+    panel.id = 'ff-scroll-panel';
+    panel.innerHTML = `
+    <style>
+    #ff-scroll-panel{--ff-line:color-mix(in srgb,currentColor 14%,transparent);--ff-tint:color-mix(in srgb,#6db8ec 13%,transparent);--ff-accent:color-mix(in srgb,#63b9f3 54%,currentColor);margin:6px 0;border:1px solid var(--ff-line);border-radius:14px;line-height:1.45;font-size:1em;overflow-wrap:anywhere}
+    #ff-scroll-panel summary{cursor:pointer;display:flex;align-items:center;gap:8px;min-height:46px;list-style:none;font-weight:600;padding:0 12px}
+    #ff-scroll-panel summary::-webkit-details-marker{display:none}
+    #ff-scroll-panel summary:after{content:"";width:6px;height:6px;flex:none;transform:rotate(45deg);border:solid currentColor;border-width:0 1.6px 1.6px 0;opacity:.6;margin:-3px 3px 0 auto}
+    #ff-scroll-panel details[open]>summary:after,#ff-scroll-panel[open]>summary:after{transform:rotate(225deg);margin-top:3px}
+    #ff-scroll-panel .ff-mark{color:var(--ff-accent);flex:none}
+    #ff-scroll-panel .ff-version{font-weight:400;font-size:.76em;opacity:.76}
+    #ff-scroll-panel #ff-badge{font-size:.75em;line-height:1.6;background:var(--ff-tint);color:var(--ff-accent);border-radius:20px;padding:1px 9px;margin-left:auto;white-space:nowrap}
+    #ff-scroll-panel>summary:after{margin-left:3px}
+    #ff-scroll-panel .ff-zone{margin:0 12px;padding:9px 0;border-top:1px solid var(--ff-line)}
+    #ff-scroll-panel details{margin:0;border:0;border-top:1px solid var(--ff-line);padding:0}
+    #ff-scroll-panel .ff-body{padding:0 12px 10px}
+    #ff-scroll-panel label{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:42px;margin:0;padding:0;cursor:pointer}
+    #ff-scroll-panel .ff-heading{font-weight:600;color:var(--ff-accent);font-size:.84em;letter-spacing:.07em;margin:3px 0}
+    #ff-scroll-panel small,#ff-scroll-panel output{display:block;font-size:.84em;line-height:1.6;opacity:.8;white-space:pre-line;margin:2px 0 8px}
+    #ff-scroll-panel small:empty,#ff-scroll-panel output:empty{display:none}
+    #ff-scroll-panel #ff-note{margin:0 12px 10px;font-size:.83em}
+    #ff-scroll-panel input[type=checkbox]{appearance:none!important;display:block!important;position:relative!important;box-sizing:border-box!important;width:38px!important;height:22px!important;min-width:38px!important;flex:none;padding:0!important;border:1px solid var(--ff-line)!important;background:color-mix(in srgb,currentColor 17%,transparent)!important;border-radius:12px!important;margin:0!important;transform:none!important;cursor:pointer;box-shadow:none!important;filter:none!important}
+    #ff-scroll-panel input[type=checkbox]:before{content:""!important;display:block!important;position:absolute!important;inset:2px auto auto 2px!important;width:16px!important;height:16px!important;border:0!important;border-radius:50%!important;background:#fff!important;box-shadow:0 1px 2px #0003;transform:none!important}
+    #ff-scroll-panel input[type=checkbox]:after{display:none!important}
+    #ff-scroll-panel input[type=checkbox]:checked{background:#69b5ee!important}
+    #ff-scroll-panel input[type=checkbox]:checked:before{left:18px!important;background:#132e43!important}
+    #ff-scroll-panel input:disabled{opacity:.4!important;cursor:default}
+    #ff-scroll-panel select{max-width:63%;width:auto;margin:4px 0;font-size:.9em}
+    #ff-scroll-panel .ff-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:8px 0}
+    #ff-scroll-panel button{display:block;min-width:0;width:100%;min-height:40px;font-size:.9em;line-height:1.35;padding:6px 4px;margin:0;white-space:normal;cursor:pointer;border:1px solid var(--ff-line);color:inherit;background:transparent;border-radius:10px}
+    #ff-scroll-panel #ff-check{background:var(--ff-tint)}
+    #ff-scroll-panel :focus-visible{outline:2px solid var(--ff-accent);outline-offset:2px}
+    </style>
+    <summary><svg class="ff-mark" width="23" height="23" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2C11 9 13 11 19 12C13 13 11 15 10 22C9 15 7 13 1 12C7 11 9 9 10 2Z"/><path d="M19 1Q19.5 5 23 5.5Q19.5 6 19 10Q18.5 6 15 5.5Q18.5 5 19 1Z"/><circle cx="18" cy="19" r="1.6"/></svg>流萤<span class="ff-version">2.9.1 正式版</span><span id="ff-badge">检测中</span></summary>
+    <div class="ff-zone">
+    <label><strong>启用流萤</strong><input type="checkbox" data-k="enabled"></label>
+    <small id="ff-mode"></small>
+    </div>
+    <div class="ff-zone">
+    <div class="ff-heading">聊天</div>
+    <label>聊天稳滑 · 最近 10 层<input type="checkbox" data-k="chat"></label>
+    <label>慢滑合并<input type="checkbox" autocomplete="off" id="ff-read" disabled></label>
+    <label>柏宝箱滚动合并<input type="checkbox" autocomplete="off" id="ff-bai" disabled></label>
+    <small>阅读时合并触底检查，生成时实时跟随。若跳动，可单独关闭合并。</small>
+    </div>
+    <div class="ff-zone">
+    <div class="ff-heading">扩展与预设</div>
+    <label>酒馆助手减负<input type="checkbox" autocomplete="off" id="ff-th" disabled></label>
+    <label>双马尾随原版减负<input type="checkbox" data-k="twin" autocomplete="off"></label>
+    <small>双马尾保留原版更新。切换此项后请刷新页面。</small>
+    <label>预设与扩展滑动减负<input type="checkbox" data-k="panelTouch"></label>
+    <small id="ff-panel-status"></small><small id="ff-group-hint"></small>
+    </div>
+    <div class="ff-zone">
+    <div class="ff-heading">扩展页面</div>
+    <label>扩展绘制精简<input type="checkbox" data-k="extLight"></label>
+    <small>减少扩展设置里的背景模糊和阴影，保留所有条目。</small>
+    <label>即时展开与收起<input type="checkbox" data-k="extInstant" disabled></label>
+    <small id="ff-ext-info"></small>
+    </div>
+    <details><summary>布局与显示</summary><div class="ff-body">
+    <label>聊天容器优化<input type="checkbox" data-k="space"></label>
+    <small>开启聊天稳滑后自动检查尺寸。保留渲染深度与全部内嵌页。</small>
+    <label>内嵌页分层<input type="checkbox" data-k="layers"></label>
+    <small>最多分层 3 个临近内嵌页，可能增加显存占用。闪烁时请关闭。</small>
+    <label>历史楼层布局<input type="checkbox" data-k="sizing"></label>
+    <small>需同时开启聊天稳滑和容器优化。若旧消息跳动，请关闭。</small>
+    <label>界面减负<select data-k="paint"><option value="off">关闭</option><option value="always">持续精简</option></select></label>
+    <small>精简其他面板的模糊和阴影，保留预设外观。</small>
+    </div></details>
+    <details><summary>排序与正则</summary><div class="ff-body">
+    <label>原生排序 · 先检查手柄<input type="checkbox" data-k="guard"></label>
+    <label>正则条目优化<input type="checkbox" data-k="regex"></label>
+    <label>正则模式<select data-k="mode"><option value="safe">兼容 · 60 条起</option><option value="balanced">均衡 · 24 条起</option><option value="fast">极致 · 10 条起</option></select></label>
+    <small>按每个列表的条目数启用，保留原列表。若菜单被裁切，可关闭正则条目优化。</small>
+    <label>正则快览<input type="checkbox" data-k="quick"></label>
+    <small>打开正则后点右下角「正则快览」，只索引已展开的条目。</small>
+    <label for="ff-exclude">排除列表</label>
+    <input id="ff-exclude" class="text_pole" data-k="exclude" maxlength="256" placeholder="例如 saved_scoped_scripts">
+    <small>填外层元素 ID 或类名，空格分隔，省略 # 和点。</small>
+    </div></details>
+    <details><summary>运行详情</summary><div class="ff-body">
+    <div class="ff-heading">聊天</div><small id="ff-read-state"></small><small id="ff-bai-state"></small><small id="ff-read-save"></small><small id="ff-chat-state"></small>
+    <div class="ff-heading">酒馆助手与双马尾</div><small id="ff-th-status"></small><small id="ff-tt-state"></small>
+    <small>助手调试日志每个内嵌页最多保留 256 条，超限分批清理。清理后无法恢复，聊天记录不受影响。</small>
+    <div class="ff-heading">列表</div><small id="ff-guard-state"></small><output id="ff-state"></output>
+    <div class="ff-buttons"><button type="button" id="ff-check">重新检测</button><button type="button" id="ff-stop">停用全部优化</button></div>
+    </div></details>
+    <details><summary>滑动诊断</summary><div class="ff-body">
+    <small>选择区域后，回到对应页面来回滑动 20 秒。测扩展时请从其他扩展起滑。切到后台会中止。</small>
+    <div class="ff-buttons"><button type="button" id="ff-chat">聊天专项</button><button type="button" id="ff-only">预设专项</button><button type="button" id="ff-ext">扩展专项</button><button type="button" id="ff-test">全局测试</button></div>
+    <output id="ff-report"></output>
+    <small>仅本标签页保留最近两次结果。统计的是页面回调间隔，连续的 ≥50ms 停顿合并。脚本耗时可能包含强制布局。时间接近不能证明因果。</small>
+    <button type="button" id="ff-reset">清空测试记录</button>
+    </div></details>
+    <small role="status" id="ff-note"></small>`;
+    mount.append(panel);
+    const el = s => panel.querySelector(s);
+    const inputs = [...panel.querySelectorAll('[data-k]')];
+    function put(node, text){
+        if(node.textContent!==text)node.textContent=text;
+    }
+    function setControl(node,prop,value){
+        if(node[prop]!==value)node[prop]=value;
+    }
+    const note = t => put(el('#ff-note'),t);
+    const readerButton=el('#ff-read'),readerText=el('#ff-read-state');
+    const baiButton=el('#ff-bai'),baiText=el('#ff-bai-state');
+    const readerKey=Symbol.for('firefly.read.591f1ebe6.v1');
+    const baiKey=Symbol.for('firefly.bai.932fffa.v1');
+    const prefKey='firefly.scroll.readOptions.v1';
+    let reader=null,bai=null,prefs={},stored=true;
+    try{
+        const old=JSON.parse(localStorage.getItem(prefKey));
+        for(const k of ['read','bai','helper'])if(typeof old?.[k]==='boolean')prefs[k]=old[k];
+    }catch{stored=false}
+    const thButton=el('#ff-th'),thStatus=el('#ff-th-status');
+    const getTh=()=>window[Symbol.for('firefly.th.280')];
+    function connectTwin(){
+        const api=getTh(), state=el('#ff-tt-state'), want=cfg.enabled&&cfg.twin;
+        if(!api?.ttSet){
+            put(state,'未接入 · 需匹配酒馆助手 4.13.2 与双马尾原版。');
+            return;
+        }
+        api.ttSet(want);
+        const live=api.ttStatus();
+        if(!live){put(state,want?'等待原版双马尾启动。':'已关闭');return}
+        const [ver,parts]=live;
+        put(state,parts?(want?'已接入 · v'+ver+' · '+parts:'本页仍在运行 · 刷新后关闭。'):
+            want?'v'+ver+' · 当前使用原版。刚勾选请刷新，仍未匹配则保留原功能。':'已关闭 · 使用原版 v'+ver);
+    }
+    document.addEventListener('ff-tt-ready-282',connectTwin);
+    function connectTh(){
+        connectTwin();
+        const api=getTh();
+        setControl(thButton,'disabled',!api||!cfg.enabled);
+        if(!api){
+            setControl(thButton,'checked',false);
+            put(thStatus,'未接入 · 请确认酒馆助手 4.13.2 已启用，并在本机刷新。');
+            return;
+        }
+        api.set(cfg.enabled&&(prefs.helper??true));
+        setControl(thButton,'checked',api.on);
+        const [height,copies,trimmed,mutations,logs]=api.stats();
+        put(thStatus,(api.on?'已接入 · 开':'已接入 · 关')+' · 本页累计少写高度 '+height+' 次，少复制上下文 '+copies+' 次，轻量检查输入区 '+mutations+' 次。助手日志新增 '+logs+' 条，已淘汰 '+trimmed+' 条。展开面板或点重新检测更新统计。');
+    }
+    document.addEventListener('ff-th-280',connectTh);
+    thButton.onchange=()=>choose('helper',thButton);
+    const touchApi=id=>window[Symbol.for('firefly.panel.283.'+id)];
+    function panelTotals(){
+        let deferred=0, accepted=0;
+        for(const id of ['bai','th']){
+            const s=touchApi(id)?.stats();
+            if(s){deferred+=s[0];accepted+=s[1]}
+        }
+        return [deferred,accepted];
+    }
+    function connectPanels(){
+        const ready=[];
+        for(const id of ['bai','th']){
+            const api=touchApi(id);
+            if(!api)continue;
+            api.set(cfg.enabled&&cfg.panelTouch);
+            ready.push(id==='bai'?'柏宝箱':'酒馆助手');
+        }
+        put(el('#ff-panel-status'),!cfg.enabled||!cfg.panelTouch?'已关闭 · 沿用原排序监听。':
+            ready.length?'已接入 · '+ready.join('、')+(ready.length===1?'。另一项尚未匹配。':''):
+            '未接入 · 未匹配的版本保留原功能。');
+    }
+    document.addEventListener('ff-panel-ready-283',connectPanels);
+    function connectReader(){
+        connectPanels();
+        connectTh();
+        const host=document.getElementById('chat');
+        const next=host?.[readerKey]||null,other=host?.[baiKey]||null;
+        if(reader!==next){reader?.set(false);reader=next}
+        if(bai!==other){bai?.set(false);bai=other}
+        updateDrawerMode();
+        const matched=reader?.launcher==='2.9.1';
+        put(el('#ff-badge'),!cfg.enabled?'已暂停':matched?'已接入':reader?'旧版接入':'基础模式');
+        put(el('#ff-mode'),!cfg.enabled?'已暂停优化，保留各项偏好。双马尾切换需刷新。':matched?'启动适配已加载，各插件的匹配情况见「运行详情」。':reader?'旧版启动适配仍在运行，请重启酒馆后刷新。':'尚未检测到启动适配。请在新开的 Termux 会话启动酒馆，再刷新本机页面。');
+        const latest=matched||reader?.launcher==='2.9.0'||reader?.launcher==='2.8.3'||reader?.launcher==='2.8.2'||reader?.launcher==='2.8.1'||reader?.launcher==='2.8.0';
+        const active=!!reader&&cfg.enabled&&cfg.chat;
+        setControl(readerButton,'disabled',!active);
+        reader?.set(active&&(prefs.read??latest));
+        setControl(readerButton,'checked',!!reader?.stats()[0]);
+        setControl(baiButton,'disabled',!bai||!readerButton.checked);
+        bai?.set(!baiButton.disabled&&(prefs.bai??latest));
+        setControl(baiButton,'checked',!!bai?.stats()[0]);
+        put(readerText,!reader?(!host?'请先打开聊天。':!('onscrollend' in host)?'浏览器不支持滚动结束事件。':'基础模式 · 慢滑合并未接入，请检查启动提示和酒馆版本。'):
+            !active?'请先开启流萤和聊天稳滑。':
+            readerButton.checked?'慢滑合并已开启 · 生成时仍实时检查。':'慢滑合并已关闭。');
+        const loaded=window[Symbol.for('firefly.bai.loaded.272')];
+        put(baiText,bai?(baiButton.disabled?'柏宝箱已匹配，请先开启慢滑合并。':
+            baiButton.checked?'柏宝箱合并已开启 · 生成和自动定位仍即时检查。':'柏宝箱合并已关闭。'):
+            !latest?'未接入 · 请先确认慢滑合并可用。':
+            loaded?'脚本已匹配 · 等待柏宝箱长聊天监听，请打开聊天后重新检测。':
+            reader.baiBuild==='different'?'版本未匹配 · 当前柏宝箱构建不同，保留原功能。':
+            reader.baiBuild==='missing'?'未找到支持目录中的柏宝箱，保留原功能。':
+            '文件已匹配，页面未接入 · 请确认柏宝箱已启用，关闭旧标签页再打开酒馆。');
+        put(el('#ff-read-save'),stored?'合并偏好保存在当前浏览器。':'浏览器未能读取或保存偏好。本页仍可使用。');
+    }
+    function choose(k,button){
+        finish?.(true);
+        prefs[k]=button.checked;
+        try{localStorage.setItem(prefKey,JSON.stringify(prefs));stored=true}catch{stored=false}
+        connectReader();
+    }
+    document.addEventListener('ff-reader-ready-27',connectReader);
+    document.addEventListener('ff-bai-271',connectReader);
+    readerButton.onchange=()=>choose('read',readerButton);
+    baiButton.onchange=()=>choose('bai',baiButton);
+    function sync() {
+        for (const input of inputs) input[input.type === 'checkbox'?'checked':'value'] = cfg[input.dataset.k];
+    }
+    const P = '#completion_prompt_manager_list';
+    const R = ['saved_regex_scripts','saved_preset_scripts','saved_scoped_scripts'];
+    const lists = [
+        {id:P.slice(1), name:'预设', type:'preset', row:'li.completion_prompt_manager_prompt[data-pm-identifier]:not([data-preset-favorite-mirror])'},
+        ...R.map((id,i)=>({id,name:['全局正则','预设正则','角色正则'][i],type:'regex',row:'.regex-script-label[id]'}))
+    ];
+    const presetHost = '#completion_prompt_manager';
+    const regexHost = '#regex_container';
+    function groupHint(){
+        const check=document.getElementById('bai_bai_toolkit_preset_grouping_enabled');
+        put(el('#ff-group-hint'),check?.type==='checkbox' && !check.checked
+            ? '柏宝箱的预设分组当前关闭。需要原来的分组时，前往柏宝箱 → 优化 → 预设优化，勾选「预设分组」。' : '');
+    }
+    const busy = ':is(.ui-sortable-helper,.ui-sortable-placeholder,.sortable-chosen,.sortable-drag,.bai-bai-preset-vue-sortable-chosen,.bai-bai-regex-sortable-chosen,.bai-bai-regex-sortable-ghost,.bai-bai-preset-vue-sortable-ghost)';
+    const guard = 'body:not(.bai-bai-preset-vue-dragging,.bai-bai-regex-vue-dragging,.bai-bai-regex-drag-cursor-active)';
+    function excluded(root) {
+        const tokens = cfg.exclude.split(/\s+/).filter(Boolean);
+        for(let e=root;e && tokens.length;e=e.parentElement)
+            if(tokens.some(t=>e.id===t||e.classList.contains(t))) return true;
+        return false;
+    }
+    function clear(l) {
+        l.style?.remove();
+        l.style = null; l.lastRoot = null;
+    }
+    function inspect(l) {
+        const root = document.getElementById(l.id);
+        if(l.type!=='regex'){clear(l);return '预设 · 保持原样';}
+        const host=regexHost;
+        if (!root?.closest(host)) {clear(l); return l.name+' · 未载入';}
+        if (!ok || !cfg.enabled || !cfg[l.type] || excluded(root)){
+            clear(l);return l.name+(!ok?' · 浏览器不支持':!cfg.enabled||!cfg[l.type]?' · 已关':' · 已排除');
+        }
+        if (l.lastRoot && l.lastRoot.deref()!==root) clear(l);
+        if (!root.getClientRects().length) return l.name+' · 待展开';
+        const vue = !!root.querySelector(':scope > .bai-bai-regex-vue-list');
+        const row = vue ? '.bai-bai-regex-vue-list '+l.row+'[data-regex-script-id]' : '> '+l.row;
+        const items = root.querySelectorAll(':scope '+row);
+        const label = l.name+' '+items.length+' · '+(vue?'柏宝箱':'直接条目');
+        function skip(reason) {clear(l); return label+' · '+reason;}
+        if (!items.length) return skip('空或未识别');
+        if (items.length < limits[cfg.mode]) return skip('短列表');
+        if (root!==l.lastRoot?.deref() || vue!==l.vue) {clear(l);l.lastRoot=new WeakRef(root);l.vue=vue;}
+        if (l.style?.isConnected) return label+' · 已应用';
+        if (root.querySelector(busy)) return label+' · 排序中';
+        // A small sample only on list changes. No layout reads in scroll handlers.
+        let height = 48;
+        const sample = [];
+        for(let i=0;i<Math.min(items.length,12);i++){
+            const h=items[i].offsetHeight;
+            if(h>=20 && h<=240) sample.push(h);
+        }
+        if(sample.length) height=sample.sort((a,b)=>a-b)[Math.floor(sample.length/2)];
+        if (!l.style && getComputedStyle(items[0]).contentVisibility !== 'visible')
+            return skip('已有渲染规则');
+        const scope = guard+' '+host+' #'+l.id+':not(:has('+busy+')) ';
+        const css = scope+row+':not(:focus-within,:active,[aria-expanded="true"],:has([aria-expanded="true"],details[open],textarea,[contenteditable="true"])) {content-visibility:auto;contain-intrinsic-block-size:auto '+height+'px;}';
+        if(!l.style) {
+            l.style=document.createElement('style');
+            l.style.dataset.firefly=l.id;
+            document.head.append(l.style);
+        }
+        if(l.style.textContent!==css) l.style.textContent=css;
+        return label+' · 已应用';
+    }
+    // Only bypass an impossible drag for the stock 1.13.2 handle-only sortable.
+    // Do not modify the prototype, touch listeners, Vue lists, or jQuery state.
+    const hooks=new Map();
+    const avoided={preset:0,regex:0};
+    function releaseHook(l){
+        const rec=hooks.get(l);
+        if(!rec)return;
+        hooks.delete(l);
+        const widget=rec.widget.deref();
+        if(widget?._mouseCapture===rec.fast) {
+            try{delete widget._mouseCapture;}catch{}
+        }
+    }
+    function installHook(l){
+        const root=document.getElementById(l.id);
+        const $=window.jQuery;
+        const pre=l.type==='preset';
+        if(!cfg.enabled || !cfg.guard || !root?.closest(pre?presetHost:regexHost) || excluded(root) ||
+           !window.WeakRef || $?.ui?.version!=='1.13.2'||!$?.ui?.sortable ||
+           root.closest('.bai-bai-preset-vue-list-host')||root.querySelector(':scope > .bai-bai-regex-vue-list')){
+            releaseHook(l);return;
+        }
+        const w=$.data(root,'ui-sortable');
+        const current=hooks.get(l);
+        if(current&&current.widget.deref()===w&&w?._mouseCapture===current.fast)return;
+        releaseHook(l);
+        if(!w||w.element?.[0]!==root||w.options?.handle!=='.drag-handle'||w.options.connectWith||
+            Object.getPrototypeOf(w)!==$.ui.sortable.prototype||Object.hasOwn(w,'_mouseCapture')||
+            typeof w._mouseCapture!=='function'||!Object.isExtensible(w))return;
+        const old=w._mouseCapture;
+        const type=l.type;
+        function fast(event,override){
+            const t=event?.target;
+            if(!override && this.options?.handle==='.drag-handle' && !this.options.connectWith &&
+                t instanceof Element && this.element?.[0]?.contains(t) && !t.closest('.drag-handle')){
+                avoided[type]++;
+                return false;
+            }
+            return old.apply(this,arguments);
+        }
+        Object.defineProperty(w,'_mouseCapture',{value:fast,configurable:true,writable:true});
+        hooks.set(l,{widget:new WeakRef(w),fast});
+    }
+    function checkHook(l){
+        try{installHook(l);}catch{releaseHook(l);}
+    }
+    function hooked(l){
+        const x=hooks.get(l);
+        return !!x&&x.widget.deref()?._mouseCapture===x.fast;
+    }
+    function hasHook(type){return lists.some(l=>l.type===type&&hooked(l));}
+    // Experimental read-only index. Never detach, reparent, toggle or edit a Vue-owned row.
+    function setupQuick(ac){
+        if(!window.HTMLDialogElement?.prototype.showModal)return;
+        const launch=document.createElement('button');
+        launch.type='button';launch.id='ff-quick-open';launch.hidden=true;
+        launch.style.cssText='position:fixed;right:12px;bottom:calc(24px + env(safe-area-inset-bottom));z-index:3100;border:1px solid #91b8d7;border-radius:22px;padding:10px 14px;background:#18324a;color:#eef7ff;font-size:14px;box-shadow:none';
+        document.body.append(launch);
+        const areas=new Map(),watched=new Map();
+        let target,modal,closeView;
+        function choose(){
+            target=[...areas.keys()].find(h=>h.isConnected&&areas.get(h)&&!excluded(h));
+            launch.hidden=!target||!!modal;
+            launch.style.display=launch.hidden?'none':'block';
+            launch.textContent='正则快览';
+        }
+        const eye=new IntersectionObserver(es=>{
+            for(const e of es)if(watched.get(e.target.id)===e.target)areas.set(e.target,e.isIntersecting&&e.intersectionRect.height>0);
+            choose();
+        });
+        function discover(){
+            for(const g of groups){
+                if(g.type!=='regex'||!cfg.regex)continue;
+                const h=document.getElementById(g.id),old=watched.get(g.id);
+                if(old===h)continue;
+                if(old){eye.unobserve(old);areas.delete(old);}
+                watched.set(g.id,h);
+                if(h)eye.observe(h);
+            }
+            choose();
+        }
+        discover();
+        document.addEventListener('click',()=>{for(const [id,h] of watched)if(h!==document.getElementById(id)){discover();break;}},{capture:true,passive:true,signal:ac.signal});
+        const retry=setTimeout(discover,2000);
+        ac.signal.addEventListener('abort',()=>{clearTimeout(retry);eye.disconnect();closeView?.();launch.remove();},{once:true});
+        launch.onclick=()=>{
+            if(!target?.isConnected||modal)return;
+            try{openView(target);}catch(err){closeView?.();console.warn('[Firefly] quick',err);}
+        };
+        function openView(host){
+            if(host.id!=='regex_container')return;
+            if(host.querySelector(busy))return;
+            const all=[];
+            const skip='.bai-bai-regex-group-collapsed,[hidden]';
+            function title(row){
+                const label=row.querySelector('.regex_script_name');
+                return (label?.textContent||'').trim();
+            }
+            function id(row){return row.dataset.regexScriptId||row.id;}
+            const groupNames=new Map();
+            for(const l of lists){
+                if(l.type!=='regex')continue;
+                const root=document.getElementById(l.id);
+                if(!root||!host.contains(root)||excluded(root)||!root.getClientRects().length)continue;
+                for(const row of root.querySelectorAll(l.row)){
+                    if(row.closest(skip)||!id(row))continue;
+                    const name=title(row);if(!name)continue;
+                    const group=row.closest('.bai-bai-regex-group');
+                    if(group&&!groupNames.has(group))groupNames.set(group,group.querySelector('.bai-bai-regex-group-name')?.textContent.trim()||'');
+                    const sub=[l.name,groupNames.get(group)].filter(Boolean).join(' · ');
+                    all.push({node:new WeakRef(row),id:id(row),name,sub,key:(sub+' '+name).toLowerCase()});
+                }
+            }
+            groupNames.clear();
+            const dlg=modal=document.createElement('dialog');
+            dlg.id='ff-quick-dialog';
+            dlg.setAttribute('aria-label','正则快览');
+            let frame=0,closed=false,view=all,resize,focusIndex=-1;
+            const dispose=closeView=()=>{
+                if(closed)return;
+                closed=true;cancelAnimationFrame(frame);resize?.disconnect();
+                if(dlg.open)dlg.close();
+                dlg.remove();modal=null;closeView=null;choose();
+            };
+            dlg.innerHTML=`
+            <style>
+            #ff-quick-dialog{box-sizing:border-box;width:min(94vw,560px);height:84dvh;max-height:94dvh;margin:auto;padding:15px;border:1px solid #425c72;border-radius:18px;background:#13202d;color:#edf6ff;text-shadow:none;box-shadow:none;backdrop-filter:none}
+            #ff-quick-dialog[open]{display:flex;flex-direction:column;gap:10px}
+            #ff-quick-dialog::backdrop{background:#040b13ad;backdrop-filter:none}
+            #ff-quick-dialog header{display:flex;align-items:center;justify-content:space-between}
+            #ff-quick-dialog button{color:inherit;border:1px solid #54738c;background:#20394f;padding:8px 14px;border-radius:16px}
+            #ff-quick-dialog input{box-sizing:border-box;width:100%;margin:0;background:#0c1721;color:#edf6ff;border:1px solid #425c72;border-radius:10px;padding:10px;font-size:16px}
+            #ff-quick-dialog small{color:#a8c7de;font-size:13px}
+            #ff-q-box{position:relative;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scroll-behavior:auto}
+            #ff-q-spacer{position:relative;width:100%}
+            #ff-q-spacer>div{position:absolute;top:0;left:0;box-sizing:border-box;width:100%;height:64px;overflow:hidden;cursor:pointer;border-bottom:1px solid #304253;padding:8px;line-height:23px;white-space:nowrap;transition:none;user-select:none}
+            #ff-q-spacer>div[aria-selected=true]{background:#274964}
+            #ff-q-spacer span,#ff-q-spacer small{display:block;text-overflow:ellipsis;overflow:hidden}
+            </style>
+            <header><b></b><button type="button" autofocus>关闭</button></header>
+            <input type="search" placeholder="搜索名称或分组" aria-label="搜索名称或分组">
+            <small class="info"></small>
+            <div id="ff-q-box" role="listbox" aria-label="条目" tabindex="0"><div id="ff-q-spacer" role="presentation"></div></div>`;
+            document.body.append(dlg);
+            const box=dlg.querySelector('#ff-q-box'), pad=box.firstElementChild, info=dlg.querySelector('.info'), input=dlg.querySelector('input');
+            dlg.querySelector('b').textContent='正则快览';
+            dlg.querySelector('button').onclick=dispose;
+            dlg.onclose=dispose;
+            dlg.showModal();choose();
+            const pool=[],height=64;
+            let top=0,stamp=0,size=0;
+            function draw(){
+                frame=0;
+                const y=box.scrollTop,now=performance.now();
+                const dy=y-top,span=Math.max(1,now-stamp);
+                top=y;stamp=now;
+                const pages=Math.ceil(size/height)+1;
+                const ahead=Math.min(2*pages,Math.ceil(Math.abs(dy)*100/span/height));
+                const start=Math.max(0,Math.floor(y/height)-pages-(dy<0?ahead:0));
+                const end=Math.min(view.length,Math.floor(y/height)+2*pages+(dy>=0?ahead:0));
+                const capacity=pages*5;
+                // Slots stay assigned to logical indices until they move out of the window.
+                for(let i=start;i<end;i++){
+                    const slot=i%capacity;
+                    let div=pool[slot];
+                    if(!div){
+                        div=document.createElement('div');div.setAttribute('role','option');
+                        div.innerHTML='<span></span><small></small>';
+                        div.id='ff-opt-'+slot;pool[slot]=div;pad.append(div);
+                    }
+                    const item=view[i];
+                    if(div.item!==item||div.idx!==i){
+                        div.item=item;div.idx=i;
+                        div.style.transform='translateY('+(i*height)+'px)';
+                        div.firstChild.textContent=item.name;
+                        div.lastChild.textContent=(i+1)+' · '+item.sub;
+                        div.setAttribute('aria-posinset',String(i+1));div.setAttribute('aria-setsize',String(view.length));
+                    }
+                    if(div.hidden)div.hidden=false;
+                    const selected=String(i===focusIndex);
+                    if(div.getAttribute('aria-selected')!==selected)div.setAttribute('aria-selected',selected);
+                }
+                for(let j=0;j<pool.length;j++){
+                    const div=pool[j];
+                    if(div&&!div.hidden&&(j>=capacity||div.idx<start||div.idx>=end||div.idx%capacity!==j))div.hidden=true;
+                }
+                if(focusIndex>=start&&focusIndex<end)box.setAttribute('aria-activedescendant','ff-opt-'+focusIndex%capacity);
+                else box.removeAttribute('aria-activedescendant');
+            }
+            function plan(){if(!frame&&!closed)frame=requestAnimationFrame(draw);}
+            function filter(){
+                const query=input.value.trim().toLowerCase();
+                view=query?all.filter(x=>x.key.includes(query)):all;
+                focusIndex=-1;pad.style.height=(view.length*height)+'px';box.scrollTop=0;
+                info.textContent=!all.length?'请回原列表展开分组，再打开快览。':view.length+' / '+all.length+' 条 · 点选后回原列表操作';
+                plan();
+            }
+            function jump(item){
+                const row=item?.node.deref();
+                if(!row||!host.isConnected||!host.contains(row)||id(row)!==item.id||title(row)!==item.name||row.closest(skip)||!row.getClientRects().length){
+                    info.textContent='原列表已变化，请关闭快览后重新打开。';return;
+                }
+                dispose();
+                row.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                row.animate?.([{outline:'2px solid #83c6fe'},{outline:'2px solid transparent'}],{duration:1400});
+            }
+            let pressed;
+            pad.addEventListener('pointerdown',e=>{pressed=e.target.closest('[role=option]')?.item;},{passive:true});
+            pad.onclick=e=>{
+                const div=e.target.closest('[role=option]');
+                if(div&&!div.hidden&&(!e.detail||pressed===div.item))jump(div.item);
+            };
+            box.onkeydown=e=>{
+                if(!view.length)return;
+                if(e.key==='Enter'&&focusIndex>=0){jump(view[focusIndex]);return;}
+                if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+                e.preventDefault();
+                focusIndex=Math.min(view.length-1,Math.max(0,focusIndex<0?Math.floor(box.scrollTop/height):focusIndex+(e.key==='ArrowDown'?1:-1)));
+                box.scrollTop=Math.max(0,focusIndex*height-size/2);plan();
+            };
+            input.oninput=filter;
+            size=box.clientHeight;resize=new ResizeObserver(()=>{size=box.clientHeight;plan();});resize.observe(box);
+            box.addEventListener('scroll',plan,{passive:true});filter();
+        }
+    }
+    // A bounded window on the specific class pair used by ST-BaiBai-Tools.
+    // Keep its containment, height variable, anchoring, observers and renderers intact.
+    // A CSS selector handles inserted/recycled rows without per-frame reads or writes.
+    const baiRows='#chat.bai-bai-toolkit-long-chat-render-optimized > .mes.bai-bai-toolkit-long-chat-contained[mesid]';
+    const readyRows=baiRows+':nth-last-child(-n+10 of .mes):not([hidden],[aria-hidden="true"])';
+    const readyOK=!!window.CSS?.supports('selector(:nth-last-child(-n+10 of .mes))');
+    let chatStyle=null;
+    function setupChat(){
+        // Static rules can stay attached while hidden. Rebuilding them on tab
+        // switches would cause needless reflow and disturb the reading position.
+        if(!cfg.enabled||!cfg.chat){
+            chatStyle?.remove();chatStyle=null;return;
+        }
+        if(chatStyle?.isConnected)return;
+        const style=chatStyle=document.createElement('style');
+        style.dataset.firefly='chat';
+        style.textContent=':where(#chat.chat_opened){will-change:scroll-position;}'+
+            (readyOK?readyRows+'{content-visibility:visible;}'+
+             baiRows+':nth-last-child(n+11 of .mes)[style*="--bai-bai-toolkit-long-chat-mes-height:"]:not([hidden],[aria-hidden="true"]){flex-shrink:0;}':'');
+        document.head.append(style);
+    }
+    function chatMode(){
+        if(!cfg.enabled||!cfg.chat||!chatStyle?.isConnected)return '聊天稳滑关';
+        if(!readyOK)return '仅滚动提示';
+        const n=document.querySelectorAll(readyRows).length;
+        return n?'聊天稳滑开 · 命中 '+n+' 层':'聊天稳滑开 · 最近 10 层未匹配柏宝箱离屏层';
+    }
+    function chatStats(){
+        const chat=document.getElementById('chat');
+        return chat?[chat.querySelectorAll(':scope > .mes').length,chat.querySelectorAll('iframe').length]:[0,0];
+    }
+    // Observe frame boxes only, including cross-origin frames. Never enter a
+    // document, change src/height, clone nodes, or patch a scrolling API.
+    const frameTarget='#chat > .mes .mes_text iframe';
+    const layerFlag='data-ff-layer-25';
+    let layerInfo=null;
+    function layerLabel(){
+        if(!cfg.enabled||!cfg.layers)return '内嵌分层关';
+        return layerInfo?'分层提示 '+layerInfo.active.size+' 个':'分层提示未用';
+    }
+    function setupLayers(ac){
+        if(!cfg.layers||!window.IntersectionObserver||!window.MutationObserver)return;
+        const host=document.getElementById('chat');
+        if(!host||excluded(host))return;
+        const active=new Set(),near=new Set(),seen=new WeakSet();
+        const style=document.createElement('style');
+        style.dataset.firefly='layers';
+        // A low priority hint, not an opacity change. Preserve theme overrides.
+        style.textContent=':where('+frameTarget+'['+layerFlag+']){will-change:opacity}';
+        document.head.append(style);
+        layerInfo={active,peak:0};
+        function drop(frame){
+            if(active.delete(frame))frame.removeAttribute(layerFlag);
+        }
+        let flush=0;
+        function commit(){
+            flush=0;
+            if(ac.signal.aborted)return;
+            for(const frame of active)if(!near.has(frame)||!host.contains(frame))drop(frame);
+            for(const frame of near){
+                if(active.size>=3)break;
+                if(active.has(frame)||frame.hasAttribute(layerFlag)||!host.contains(frame)||
+                    frame.hidden||frame.closest('[hidden],[aria-hidden="true"]')||excluded(frame))continue;
+                active.add(frame);frame.setAttribute(layerFlag,'');
+            }
+            layerInfo.peak=Math.max(layerInfo.peak,active.size);
+        }
+        // Batch changes; no geometry reads or timer loop on scroll.
+        function schedule(){
+            if(!flush&&!ac.signal.aborted)flush=requestAnimationFrame(commit);
+        }
+        const io=new IntersectionObserver(entries=>{
+            if(ac.signal.aborted)return;
+            let changed=false;
+            for(const e of entries){
+                const f=e.target,r=e.boundingClientRect;
+                if(e.isIntersecting&&host.contains(f)&&r.width>=64&&r.height>=48&&r.width*r.height<=1300000){
+                    near.add(f);changed=true;
+                }else if(near.delete(f))changed=true;
+                if(!host.contains(f)){io.unobserve(f);seen.delete(f);}
+            }
+            if(changed)schedule();
+        },{root:host,rootMargin:'240px 0px'});
+        function add(f){
+            if(!seen.has(f)&&f.matches(frameTarget)){seen.add(f);io.observe(f);}
+        }
+        function scan(n){
+            if(n.nodeType!==1)return;
+            if(n.tagName==='IFRAME')add(n);
+            else if(n.firstElementChild)n.querySelectorAll('iframe').forEach(add);
+        }
+        scan(host);
+        // Capture delayed frame loads without observing streaming text mutations.
+        host.addEventListener('load',e=>{if(e.target?.tagName==='IFRAME')add(e.target);},
+            {capture:true,passive:true,signal:ac.signal});
+        const changes=new MutationObserver(records=>{
+            if(ac.signal.aborted)return;
+            for(const r of records)for(const n of r.addedNodes)scan(n);
+            for(const f of near)if(!host.contains(f)){near.delete(f);schedule();}
+        });
+        changes.observe(host,{childList:true});
+        ac.signal.addEventListener('abort',()=>{
+            cancelAnimationFrame(flush);io.disconnect();changes.disconnect();
+            for(const f of active)drop(f);
+            near.clear();style.remove();layerInfo=null;
+        },{once:true});
+    }
+    function sizeLabel(){
+        return cfg.sizing&&cfg.enabled&&cfg.space&&cfg.chat?'旧层布局'+(sizeState==='已用'&&basisLabel()!=='容器优化已用'?'暂停':sizeState):'旧层布局关';
+    }
+    function chatInfo(){
+        const state=el('#ff-chat-state');
+        const msg=basisLabel()+' · '+chatMode()+' · '+layerLabel()+' · '+sizeLabel();
+        if(state.textContent!==msg)state.textContent=msg;
+    }
+    // The stock #chat is a growing flex child of an explicitly sized column.
+    // Let the column allocate remaining space first instead of sizing against
+    // the intrinsic height of every message. Never wrap or replace ST events.
+    const basisScope='body:not(.waifuMode) #sheld:not(:has(> :not(#sheldheader,#chat,#form_sheld))) > #chat:has(+ #form_sheld)';
+    let basisStyle=null,basisNode=null,basisState='待检查',sizeState='待检查';
+    function clearBasis(msg){
+        basisStyle?.remove();basisStyle=null;basisNode=null;basisState=msg;sizeState=msg;
+    }
+    function basisLabel(){
+        if(!cfg.enabled||!cfg.chat||!cfg.space)return '容器优化关';
+        if(basisStyle?.isConnected)return basisNode?.isConnected&&basisNode.matches(basisScope)?'容器优化已用':'容器优化暂停';
+        return '容器优化'+basisState;
+    }
+    function verifyBasis(){
+        const node=document.getElementById('chat');
+        if(basisStyle?.isConnected&&basisNode===node&&node?.matches(basisScope))return;
+        clearBasis('待检查');
+        if(!node?.matches(basisScope)||excluded(node)){basisState='跳过';return;}
+        const box=node.parentElement,bar=node.nextElementSibling;
+        const c=getComputedStyle(node),b=getComputedStyle(box);
+        if(b.display!=='flex'||b.flexDirection!=='column'||b.flexWrap!=='nowrap'||
+           c.display!=='flex'||c.flexDirection!=='column'||c.flexGrow!=='1'||
+           !['auto','scroll'].includes(c.overflowY)||c.flexBasis!=='auto'||
+           c.writingMode!=='horizontal-tb'||node.clientHeight<80||!bar.clientHeight){
+            basisState='跳过';return;
+        }
+        const geometry=()=>[box.clientHeight,node.offsetTop,node.clientWidth,node.clientHeight,
+            node.scrollHeight,node.scrollTop,bar.offsetTop,bar.offsetHeight];
+        const before=geometry();
+        const style=document.createElement('style');
+        style.dataset.firefly='space';
+        style.textContent=basisScope+'{flex-basis:0px;}';
+        basisStyle=style;basisNode=node;
+        document.head.append(style);
+        if(c.flexBasis!=='0px'||geometry().some((x,i)=>x!==before[i])){
+            clearBasis('已回退');return;
+        }
+        if(cfg.sizing){
+            // Opt-in only. Restrict to historical direct rows, skipping known
+            // virtualization rules and edit states. Do not set a height.
+            const rule=basisScope+' > .mes[mesid]:not(:last-child,.last_mes,.auto_hide,.bai-bai-toolkit-long-chat-contained,[hidden],[aria-hidden="true"],:has(.edit_textarea)){flex-shrink:0}';
+            const sheet=style.sheet;
+            if(!sheet){sizeState='跳过';return;}
+            const index=sheet.insertRule(rule,sheet.cssRules.length);
+            if(geometry().some((x,i)=>x!==before[i])){
+                sheet.deleteRule(index);sizeState='已回退';
+            }else sizeState='已用';
+        }
+    }
+    function scheduleBasis(ac){
+        if(!cfg.enabled||!cfg.chat||!cfg.space||!window.CSS?.supports('selector(:has(*))')){
+            clearBasis('跳过');return;
+        }
+        if(basisStyle?.isConnected&&basisNode?.isConnected&&!excluded(basisNode))return;
+        clearBasis('待检查');
+        let timer=0,idle=null,quiet=performance.now();
+        const stop=new AbortController();
+        const halt=()=>{
+            clearTimeout(timer);
+            if(idle!=null)window.cancelIdleCallback?.(idle);
+            stop.abort();
+        };
+        ac.signal.addEventListener('abort',halt,{once:true});
+        const motion=()=>{quiet=performance.now();};
+        const opts={capture:true,passive:true,signal:stop.signal};
+        document.addEventListener('scroll',motion,opts);
+        document.addEventListener('pointerdown',motion,opts);
+        const attempt=()=>{
+            idle=null;
+            if(ac.signal.aborted||document.hidden)return halt();
+            if(performance.now()-quiet<320||finish){timer=setTimeout(wait,420);return;}
+            halt();
+            try{verifyBasis();}catch{clearBasis('已回退');}
+            if(panel.open)chatInfo();
+        };
+        function wait(){
+            if(window.requestIdleCallback&&window.cancelIdleCallback)idle=requestIdleCallback(attempt,{timeout:900});
+            else attempt();
+        }
+        timer=setTimeout(wait,850);
+    }
+    // Only observe the path to the native list. Vue contents and token/name
+    // mutations within individual rows cannot change the sortable instance.
+    function observePreset(g){
+        const m=g.mutations,host=g.host;
+        m.disconnect();
+        const list=document.getElementById(lists[0].id);
+        if(!list||!host.contains(list)){
+            m.observe(host,{childList:true,subtree:true});return;
+        }
+        for(let n=list;n&&n!==host;n=n.parentElement){
+            if(n===list&&list.closest('.bai-bai-preset-vue-list-host'))continue;
+            m.observe(n,{childList:true});
+        }
+        m.observe(host,{childList:true});
+    }
+    const panels='#chat,#rm_api_block,#AdvancedFormatting,#WorldInfo,#user-settings-block,#Backgrounds,#rm_extensions_block,#PersonaManagement,#right-nav-panel';
+    // Static rule only. No touch interception, synthetic scrolling or per-frame restyling.
+    let paintStyle=null;
+    // No scroll listeners, timers, DOM recycling or measurement. Only style settings controls.
+    let settingsStyle=null;
+    function updateDrawerMode(){
+        const opt=el('[data-k="extInstant"]');
+        const ready=reader?.extDrawer===true;
+        setControl(opt,'disabled',!ready||!cfg.enabled);
+        const fast=!!(ready&&cfg.enabled&&cfg.extInstant);
+        if(panel.hasAttribute('data-ff-instant')!==fast)panel.toggleAttribute('data-ff-instant',fast);
+        put(el('#ff-ext-info'),!cfg.enabled?'已暂停。':!ready?'即时展开未接入，请重启酒馆后刷新本机页面。':'仅作用于酒馆原生扩展折叠栏。关闭可恢复展开动画。');
+    }
+    function setupSettingsPaint(){
+        if(!cfg.enabled||!cfg.extLight){
+            settingsStyle?.remove();settingsStyle=null;
+            return;
+        }
+        if(settingsStyle?.isConnected)return;
+        const sheet=document.createElement('style');
+        sheet.dataset.firefly='settings291';
+        sheet.textContent=`
+        #rm_extensions_block {will-change:scroll-position}
+        :is(#rm_extensions_block,#extensions_settings,#extensions_settings2),
+        :is(#extensions_settings,#extensions_settings2) :is(.inline-drawer,.inline-drawer-header,.inline-drawer-content,fieldset,.menu_button,.text_pole,select):not(:focus-within) {
+            backdrop-filter:none!important;-webkit-backdrop-filter:none!important
+        }
+        :is(#extensions_settings,#extensions_settings2) :is(.inline-drawer,.inline-drawer-header,.inline-drawer-content,fieldset,.menu_button,.text_pole,select):not(:focus-within):not(:active):not(:disabled):not([aria-pressed="true"]):not(.active) {
+            box-shadow:none!important
+        }
+        :is(#extensions_settings,#extensions_settings2) :is(.inline-drawer-header,.inline-drawer-icon,.menu_button,label,legend,small,h3,h4,option) {
+            text-shadow:none!important
+        }
+        `;
+        document.head.append(sheet);
+        settingsStyle=sheet;
+    }
+
+    function setupPaint(){
+        if(!cfg.enabled||cfg.paint!=='always'){
+            paintStyle?.remove();paintStyle=null;return;
+        }
+        if(paintStyle?.isConnected)return;
+        const style=paintStyle=document.createElement('style');
+        style.dataset.firefly='paint';
+        const base=':is('+panels+'):not(:has(#completion_prompt_manager))';
+        style.textContent=base+'{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}'+
+            base+' :is(.inline-drawer-header,.menu_button,.mes_buttons,.drag-handle,.mesAvatarWrapper .avatar,.character_select .avatar):not(.mes_text *,#left-nav-panel *,#completion_prompt_manager *,#completion_prompt_manager_popup *){box-shadow:none!important;text-shadow:none!important;}';
+        style.textContent+=
+            '#regex_container :is(#saved_regex_scripts,#saved_scoped_scripts,#saved_preset_scripts) .regex-script-label :is(.menu_button,.regex-toggle-on,.regex-toggle-off,.drag-handle)'+
+            '{filter:none!important;transition:none!important;text-shadow:none!important;box-shadow:none!important;}';
+        document.head.append(style);
+
+    }
+    let lifecycle, lastMotion=-Infinity;
+    const groups=[{type:'preset',id:'completion_prompt_manager'},{type:'regex',id:'regex_container'}];
+    function renderStatus(){
+        if(panel.open)chatInfo();
+        const str=lists.map(l=>l.status||l.name+' · 等待打开').join('\n');
+        const detail=!cfg.enabled||!cfg.guard?'手柄检查已关':('可用列表 '+lists.filter(hooked).length+' 个 · 略过预设 '+avoided.preset+' 次 / 正则 '+avoided.regex+' 次');
+        if(el('#ff-guard-state').textContent!==detail)el('#ff-guard-state').textContent=detail;
+        if(el('#ff-state').textContent!==str) el('#ff-state').textContent=str;
+    }
+    function check(g){
+        if(document.hidden)return;
+        for(const l of lists) if(l.type===g.type){
+            try{
+                checkHook(l);
+                if(g.reset)clear(l);
+                l.status=inspect(l);
+            }catch(err){clear(l);console.warn('[Firefly]',l.id,err);l.status=l.name+' · 已回退';}
+        }
+        g.reset=false;
+        if(g.type==='preset'&&g.live&&g.mutations)observePreset(g);
+        if(panel.open)renderStatus();
+    }
+    function cancel(g){
+        clearTimeout(g.timer);g.timer=0;
+        if(g.idle!=null)window.cancelIdleCallback?.(g.idle);
+        g.idle=null;trackMotion();
+    }
+    // One pending check per host. Postpone work during input/inertia and discard stale jobs.
+    function queue(g,ms=135){
+        if(!g.live || g.timer || g.idle!=null)return;
+        const host=g.host,epoch=g.epoch;
+        const run=()=>{
+            if(g.epoch!==epoch)return;
+            g.idle=null;
+            if(!g.live||g.host!==host||document.hidden){trackMotion();return;}
+            if(!host.isConnected){link(g);return;}
+            const remaining=185-(performance.now()-lastMotion);
+            if(remaining>0){queue(g,Math.ceil(remaining)+8);return;}
+            trackMotion();
+            if(document.body.matches('.bai-bai-preset-vue-dragging,.bai-bai-regex-vue-dragging,.bai-bai-regex-drag-cursor-active')){
+                queue(g,400);return;
+            }
+            check(g);
+        };
+        g.timer=setTimeout(()=>{
+            if(g.epoch!==epoch)return;
+            g.timer=0;
+            if(window.requestIdleCallback && window.cancelIdleCallback)
+                g.idle=window.requestIdleCallback(run,{timeout:330});
+            else run();
+        },ms);
+        trackMotion();
+    }
+    let watching=false;
+    const motion=()=>{lastMotion=performance.now();};
+    function trackMotion(){
+        const need=!!lifecycle&&groups.some(g=>g.live&&(g.timer||g.idle!=null));
+        if(need===watching)return;
+        watching=need;
+        if(need)document.addEventListener('scroll',motion,{capture:true,passive:true});
+        else document.removeEventListener('scroll',motion,true);
+    }
+    function disconnect(g){
+        g.epoch=(g.epoch||0)+1;
+        for(const l of lists)if(l.type===g.type)releaseHook(l);
+        g.live=false;trackMotion();cancel(g);
+        g.mutations?.disconnect();g.size?.disconnect();g.visible?.disconnect();
+        g.host=g.mutations=g.size=g.visible=null;
+        g.reset=false;
+    }
+    function link(g){
+        const h=document.getElementById(g.id);
+        if(g.host===h)return;
+        disconnect(g);
+        if(!h){check(g);return;}
+        g.host=h;
+        const epoch=g.epoch;
+        let width=0;
+        g.mutations=new MutationObserver(records=>{
+            if(g.epoch!==epoch||g.host!==h||!g.live||g.timer||g.idle!=null)return;
+            for(const r of records){
+                if(r.target.closest?.('.completion_prompt_manager_prompt,.regex-script-label'))continue;
+                if(Array.prototype.some.call(r.addedNodes,isElement)||Array.prototype.some.call(r.removedNodes,isElement)){queue(g);break;}
+            }
+        });
+        function isElement(n){return n.nodeType===1;}
+        g.size=new ResizeObserver(entries=>{
+            if(g.epoch!==epoch||!g.live||g.host!==h||!entries.length)return;
+            const w=Math.round(entries[0].contentRect.width);
+            if(!w)return;
+            if(w!==width){if(width)g.reset=true;width=w;queue(g);}
+            else if(lists.some(l=>l.type===g.type&&l.status?.endsWith('待展开')))queue(g);
+        });
+        g.visible=new IntersectionObserver(entries=>{
+            if(g.epoch!==epoch||g.host!==h||!entries.length)return;
+            if(!h.isConnected){link(g);return;}
+            g.live=entries.at(-1).isIntersecting;trackMotion();
+            if(g.live){
+                if(g.type==='preset')observePreset(g);
+                else g.mutations.observe(h,{childList:true,subtree:true});
+                if(g.type==='regex')g.size.observe(h);
+                queue(g,50);
+            }else{
+                cancel(g);g.mutations.disconnect();g.size.disconnect();
+            }
+        },{rootMargin:'160px 0px'});
+        g.visible.observe(h);
+    }
+    function suspend(){
+        lifecycle?.abort();lifecycle=null;
+        for(const g of groups)disconnect(g);
+        lastMotion=-Infinity;
+    }
+    function start(){
+        suspend();
+        if(document.hidden)return;
+        const ac=lifecycle=new AbortController();
+        connectReader();setupChat();scheduleBasis(ac);
+        if(cfg.enabled&&cfg.layers)setupLayers(ac);
+        setupPaint();setupSettingsPaint();
+        for(const g of groups){
+            if(cfg.enabled&&(cfg[g.type]||cfg.guard)&&ok){
+                link(g);
+                for(const l of lists) if(l.type===g.type)l.status=l.type==='preset'?'预设 · 保持原样':l.name+(cfg[g.type]?' · 等待打开':' · 已关');
+            }else check(g);
+        }
+        renderStatus();groupHint();
+        if(!ok||!cfg.enabled)return;
+        const opts={capture:true,passive:true,signal:ac.signal};
+
+        const reconnect=()=>{
+            for(const g of groups)if((cfg[g.type]||cfg.guard)&&!g.host?.isConnected)link(g);
+        };
+        document.addEventListener('click',reconnect,opts);
+        const retry=setTimeout(()=>{
+            reconnect();
+            for(const g of groups)if(g.live&&cfg.guard&&!hasHook(g.type))queue(g);
+        },1800);
+        ac.signal.addEventListener('abort',()=>clearTimeout(retry),{once:true});
+        document.fonts?.addEventListener('loadingdone',()=>{
+            for(const g of groups)if(cfg[g.type]){g.reset=true;queue(g);}
+        },{signal:ac.signal});
+        if(cfg.quick&&cfg.regex)setupQuick(ac);
+    }
+    function apply(){
+        finish?.();
+        if(!cfg.enabled||!cfg.regex||!ok)lists.forEach(clear);
+        try {localStorage.setItem(key,JSON.stringify(cfg));note('已保存到当前浏览器。');}
+        catch {note('浏览器禁止存储，仅本页有效。');}
+        sync();start();
+    }
+    for (const input of inputs) input.onchange=()=>{
+        finish?.(true);
+        if(input.dataset.k==='sizing')clearBasis('待检查');
+        if(['mode','exclude'].includes(input.dataset.k))lists.forEach(clear);
+        cfg[input.dataset.k]=input.type==='checkbox'?input.checked:input.value;
+        apply();
+    };
+    panel.ontoggle=()=>{if(panel.open){connectReader();groupHint();renderStatus();}};
+    el('#ff-stop').onclick=()=>{finish?.(true);cfg.enabled=false;apply();};
+    let checks=0;
+    el('#ff-check').onclick=()=>{
+        finish?.(true);clearBasis('待检查');start();
+        const state=b=>b.checked?'开':b.disabled?'不可用':'关';
+        note('第 '+(++checks)+' 次检查 · 慢滑合并 '+state(readerButton)+' · 柏宝箱 '+state(baiButton)+' · 酒馆助手 '+state(thButton)+' · 双马尾 '+el('#ff-tt-state').textContent);
+    };
+    document.addEventListener('visibilitychange',()=>{
+        if(document.hidden){finish?.(true);suspend();}else if(!lifecycle)start();
+    });
+    let finish=null;
+    const resultKey='firefly.compare.v21';
+    let records=[];
+    try{
+        const stored=JSON.parse(sessionStorage.getItem(resultKey));
+        if(Array.isArray(stored)) records=stored.filter(x=>typeof x?.text==='string').slice(-2);
+    }catch{}
+    function show(){
+        el('#ff-report').textContent=records.slice().reverse().map(x=>x.text).join('\n──────────\n');
+        try{sessionStorage.setItem(resultKey,JSON.stringify(records));}catch{}
+    }
+    show();
+    el('#ff-reset').onclick=()=>{finish?.(true);records=[];show();};
+    function area(t){
+        if(!(t instanceof Element))return '页面';
+        if(t.closest('#ff-quick-dialog'))return '快览';
+        if(t.closest('#regex_container'))return '正则';
+        if(t.closest('#completion_prompt_manager'))return '预设';
+        if(t.closest('#chat'))return '聊天';
+        if(t.closest('#WorldInfo'))return '世界书';
+        if(t.closest('#rm_extensions_block,#extensions_settings,#extensions_settings2'))return '扩展';
+        if(t.closest('#left-nav-panel'))return '预设面板';
+        if(t.closest('#right-nav-panel'))return '角色';
+        return '其他';
+    }
+    // Never store URLs, query strings, page content, prompt IDs or user input.
+    function originTag(raw){
+        try{
+            if(!raw)return '未标明';
+            const u=new URL(raw,location.href);
+            if(!/^https?:$/.test(u.protocol))return '内嵌脚本';
+            if(u.origin!==location.origin)return '外部脚本';
+            const path=u.pathname;
+            const m=path.match(/^\/scripts\/extensions\/(?:third-party\/)?([A-Za-z0-9_.-]{1,64})\//);
+            if(m)return m[1].slice(0,40);
+            if(/^\/(?:scripts|lib)\//.test(path)||path==='/script.js'){
+                const filename=path.split('/').pop();
+                if(/^[a-z0-9_.-]{1,48}\.js$/i.test(filename))return filename;
+            }
+        }catch{}
+        return '页面脚本';
+    }
+    const msText=n=>Math.round(n)+'ms';
+    function observe(type,cb,observers){
+        try{
+            if(!window.PerformanceObserver?.supportedEntryTypes.includes(type))return false;
+            const ob=new PerformanceObserver(batch=>cb(batch.getEntries()));
+            ob.observe({type});
+            observers.push(()=>{try{cb(ob.takeRecords());}finally{ob.disconnect();}});
+            return true;
+        }catch{return false;}
+    }
+    // Only report code symbols on locally installed JS. Never store a URL or an event payload.
+    function scriptLabel(s){
+        const tag=originTag(s.sourceURL);
+        if(['内嵌脚本','外部脚本','页面脚本','未标明'].includes(tag))return tag;
+        const fn=s.sourceFunctionName;
+        const pos=s.sourceCharPosition;
+        return tag+(/^[a-zA-Z_$][a-zA-Z0-9_$.]{0,40}$/.test(fn||'')?' · '+fn:
+            (Number.isInteger(pos)&&pos>=0?' @'+pos:''));
+    }
+    // A stall is a >=50ms callback gap. Merge nearby gaps into one episode.
+    // Only compare episodes from a continuous scrolling window, without
+    // bridging pauses between unrelated gestures or separate tests.
+    function cadence(stalls,windows){
+        const episodes=[];
+        for(const s of stalls){
+            const last=episodes.at(-1);
+            if(last&&s.t-last.end<170)last.end=s.end;
+            else episodes.push({...s});
+        }
+        const deltas=[];
+        let w=0;
+        for(let i=1;i<episodes.length;i++){
+            const a=episodes[i-1].t,b=episodes[i].t;
+            while(w<windows.length&&windows[w][1]<a)w++;
+            const span=windows[w];
+            if(span&&a>=span[0]&&b<=span[1])deltas.push(b-a);
+        }
+        const label='停顿 '+episodes.length+' 次';
+        if(deltas.length<4)return {episodes,text:label+' · 连续样本不足'};
+        const ordered=deltas.slice().sort((a,b)=>a-b);
+        const mid=ordered[Math.floor(ordered.length/2)];
+        const steady=deltas.filter(x=>Math.abs(x-mid)<=Math.max(50,mid*.18)).length;
+        const repeated=mid>=300&&mid<=5000&&steady>=Math.ceil(deltas.length*.8);
+        return {episodes,text:label+(repeated?' · 疑似每 '+(mid/1000).toFixed(2)+' 秒一次':' · 未见稳定间隔')};
+    }
+    function frameProbe(host,signal){
+        if(!host||!window.IntersectionObserver||!window.ResizeObserver||!window.MutationObserver)return null;
+        const sizes=new WeakMap(),hits=new WeakMap(),seen=new WeakSet();
+        const resize=[],enter=[];
+        let count=0;
+        const ro=new ResizeObserver(entries=>{
+            if(signal.aborted)return;
+            const now=performance.now();
+            for(const e of entries){
+                const value=e.contentRect.height,old=sizes.get(e.target);
+                sizes.set(e.target,value);
+                if(old!==undefined&&Math.abs(value-old)>=1)resize.push(now);
+            }
+        });
+        const io=new IntersectionObserver(entries=>{
+            if(signal.aborted)return;
+            for(const e of entries){
+                const was=hits.get(e.target);
+                const visible=e.isIntersecting&&e.intersectionRect.height>0;
+                if(was===false&&visible)enter.push(e.time);
+                hits.set(e.target,visible);
+            }
+        },{root:host,threshold:[0,.001]});
+        const watch=f=>{
+            if(seen.has(f)||!f.matches(frameTarget))return;
+            seen.add(f);count++;io.observe(f);ro.observe(f);
+        };
+        const scan=n=>{
+            if(n.nodeType!==1)return;
+            if(n.tagName==='IFRAME')watch(n);
+            else if(n.firstElementChild)n.querySelectorAll('iframe').forEach(watch);
+        };
+        scan(host);
+        const mo=new MutationObserver(entries=>{
+            for(const e of entries)for(const n of e.addedNodes)scan(n);
+        });
+        mo.observe(host,{childList:true,subtree:true});
+        signal.addEventListener('abort',()=>{mo.disconnect();ro.disconnect();io.disconnect();},{once:true});
+        return (episodes,windows)=>{
+            const lines=[];
+            const nearby=t=>episodes.some(s=>t>=s.t-100&&t<=s.end+100);
+            const during=t=>windows.some(([start,end])=>t>=start&&t<=end);
+            const events=(times,name)=>{
+                const active=times.filter(during);
+                const coincident=active.filter(nearby).length;
+                return name+' '+active.length+' 次（近停顿 '+coincident+'）';
+            };
+            if(!count)lines.push('未发现聊天正文内嵌页');
+            else lines.push('内嵌页 '+count+' 个 · '+events(enter,'入屏')+' · '+events(resize,'变高或变矮'));
+            return lines;
+        };
+    }
+    function begin(only,chatOnly=false,extOnly=false){
+        if(finish){finish();return;}
+        const ac=new AbortController(), opts={passive:true,capture:true,signal:ac.signal};
+        const bins=new Map(), observers=[], long=[], slowFrames=[];
+        const out=el('#ff-report'), btn=el(extOnly?'#ff-ext':chatOnly?'#ff-chat':only?'#ff-only':'#ff-test'), before=btn.textContent;
+        let timer,raf=0,until=0,prev=0,active,started=false,touched=null,lastTarget,lastArea='',pressedAt=0;
+        let supportsLong=false,supportsFrames=false,counts={...avoided},panelBefore=panelTotals();
+        const t0=performance.now();
+        let count=0,initial=null,firstMode='';
+        const baiStart=chatOnly?bai:null, wasBai=baiStart?.stats();
+        const thStart=chatOnly?getTh():null,thBefore=thStart?.stats(),thOn=thStart?.on;
+        const readStart=chatOnly?reader?.stats():null;
+        let added=0,probe=null;
+        const bursts=[];
+        function watchHistory(){
+            const host=document.getElementById('chat');
+            if(!host||!window.MutationObserver)return;
+            function record(changes){
+                let n=0;
+                for(const change of changes)for(const node of change.addedNodes)
+                    if(node.nodeType===1&&node.classList.contains('mes'))n++;
+                if(!n)return;
+                added+=n;
+                const t=performance.now();
+                // Coalesce updates. The time preceding observer delivery may include
+                // synchronous DOM insertion; proximity does not imply causality.
+                const last=bursts.at(-1);
+                if(last&&t-last[1]<150)last[1]=t+700;
+                else bursts.push([t-150,t+700]);
+            }
+            const mo=new MutationObserver(record);
+            mo.observe(host,{childList:true});
+            observers.push(()=>{record(mo.takeRecords());mo.disconnect();});
+        }
+        function collect(){
+            if(started)return;
+            started=true;
+            counts={...avoided};panelBefore=panelTotals();
+            if(chatOnly){
+                watchHistory();
+                probe=frameProbe(document.getElementById('chat'),ac.signal);
+                if(layerInfo)layerInfo.peak=layerInfo.active.size;
+            }
+            supportsLong=observe('longtask',entries=>{
+                for(const e of entries)long.push({t:e.startTime,d:e.duration});
+            },observers);
+            supportsFrames=observe('long-animation-frame',entries=>{
+                for(const e of entries){
+                    const layout=e.styleAndLayoutStart?Math.max(0,e.startTime+e.duration-e.styleAndLayoutStart):0;
+                    const scripts=[];
+                    for(const s of e.scripts||[])scripts.push({tag:originTag(s.sourceURL),label:scriptLabel(s),d:s.duration||0,forced:s.forcedStyleAndLayoutDuration||0});
+                    slowFrames.push({t:e.startTime,d:e.duration,layout,scripts});
+                }
+            },observers);
+        }
+        function tick(t){
+            raf=0;
+            if(prev&&active&&t>prev&&prev<=until){
+                active.times.push(t-prev);
+                if(t-prev>=50)active.stalls.push({t:prev,end:t});
+            }
+            prev=t;
+            if(t<until)raf=requestAnimationFrame(tick);else prev=0;
+        }
+        function arm(){
+            clearTimeout(timer);timer=setTimeout(()=>finish?.(),20000);
+        }
+        function pointer(e){
+            touched=e.target;pressedAt=performance.now();lastTarget=null;
+            if(only&&touched?.closest?.(P))collect();
+            if(chatOnly&&touched?.closest?.('#chat'))collect();
+        }
+        document.addEventListener('pointerdown',pointer,opts);
+        document.addEventListener('scroll',e=>{
+            const now=performance.now(),target=e.target;
+            if(chatOnly&&target!==document.getElementById('chat'))return;
+            if(target!==lastTarget){
+                const input=touched?.isConnected&&target.contains?.(touched)&&now-pressedAt<4000?touched:target;
+                lastArea=chatOnly?'聊天':area(input);lastTarget=target;
+            }
+            if(only && lastArea!=='预设')return;
+            if(extOnly&&(lastArea!=='扩展'||(touched&&panel.contains(touched)&&now-pressedAt<4000)))return;
+            if(!started)collect();
+            if(!bins.size && (only||chatOnly||extOnly))arm();
+            if(!initial&&lastArea==='聊天'){initial=chatStats();firstMode=basisLabel()+' · '+chatMode();}
+            const name=lastArea;
+            if(!bins.has(name))bins.set(name,{times:[],windows:[],stalls:[]});
+            if(active!==bins.get(name))prev=0;
+            active=bins.get(name);
+            const prior=active.windows.at(-1);
+            const base=(now-pressedAt<650 && pressedAt>t0)?pressedAt:now;
+            until=now+120;
+            if(prior&&base<=prior[1])prior[1]=until;else active.windows.push([base,until]);
+            if(!raf)raf=requestAnimationFrame(tick);
+        },opts);
+        out.textContent=extOnly?'请从其他扩展的标题或设置处起滑，首次滚动后计时 20 秒。':chatOnly?'请回聊天记录上下滑动，开始滚动后计时 20 秒。':only?'请在普通预设条目上滑动，首次滚动后记录 20 秒。':'请滑动要检查的区域，20 秒后自动结束。';
+        btn.textContent='结束测试';
+        if(only||chatOnly||extOnly)timer=setTimeout(()=>finish?.(),60000);
+        else {collect();arm();}
+        finish=(cancelled=false)=>{
+            finish=null;
+            clearTimeout(timer);cancelAnimationFrame(raf);ac.abort();
+            for(const stop of observers)stop();
+            btn.textContent=before;
+            if(cancelled){show();note('测试已中止，未保存。');return;}
+            const lines=[],rec={};
+            for(const [name,d] of bins){
+                const a=d.times.sort((x,y)=>x-y),n=a.length;
+                if(n<10)continue;
+                const ms=a.reduce((s,v)=>s+v,0);
+                const mid=a[Math.ceil(.5*n)-1],p95=a[Math.ceil(.95*n)-1];
+                const slow=100*a.filter(x=>x>33.33).length/n;
+                const overlap=x=>d.windows.some(([s,e])=>x.t<e&&x.t+x.d>s);
+                const jobs=long.filter(overlap),frames=slowFrames.filter(overlap);
+                lines.push(name+' · '+n+' 帧 / '+(ms/1000).toFixed(1)+' 秒 · 约 '+Math.round(1000*n/ms)+' FPS',
+                  '中位 '+mid.toFixed(1)+' ms · P95 '+p95.toFixed(1)+' ms · 超过 33ms '+slow.toFixed(1)+'%',
+                  (supportsLong?'长任务 '+jobs.length+' 次'+(jobs.length?' · 最长 '+msText(Math.max(...jobs.map(j=>j.d))):''):'长任务不可用')+
+                  (supportsFrames?' · 慢帧 '+frames.length+' 次':' · 不支持慢帧归因'));
+                const {episodes,text}=cadence(d.stalls,d.windows);
+                lines.push(text);
+                if(name==='预设'||name==='扩展'||name==='预设面板')lines.push('P99 '+a[Math.ceil(.99*n)-1].toFixed(1)+' ms · ≥100ms '+a.filter(t=>t>=100).length+' 帧');
+                if(chatOnly&&name==='聊天'){
+                    const nowRead=reader?.stats();
+                    if(readStart&&nowRead)lines.push('慢滑合并'+(readStart[0]?'开':'关')+' · 延后 '+(nowRead[1]-readStart[1])+' 次 · 触底检查 '+(nowRead[2]-readStart[2])+' 次');
+                    else lines.push('慢滑合并未接入');
+                    if(baiStart&&baiStart===bai){
+                        const after=bai.stats();
+                        lines.push('柏宝箱合并'+(wasBai[0]?'开':'关')+' · 延后 '+(after[1]-wasBai[1])+' 次 · 原回调 '+(after[2]-wasBai[2])+' 次');
+                    }else lines.push('柏宝箱合并未接入或监听已变化');
+                    if(thStart&&getTh()===thStart){
+                        const diff=thStart.stats().map((v,i)=>v-thBefore[i]);
+                        lines.push('助手减负'+(thOn?'开':'关')+' · 少写高度 '+diff[0]+' · 少复制上下文 '+diff[1]+' · 输入区轻量检查 '+diff[3]+' · 新日志 '+diff[4]+' · 淘汰 '+diff[2]);
+                    }else lines.push('酒馆助手减负未接入');
+                    if(probe)lines.push(...probe(episodes,d.windows));
+                    else lines.push('浏览器未提供内嵌页监测');
+                    lines.push((layerInfo?'分层提示峰值 '+layerInfo.peak+' 个':layerLabel())+' · '+sizeLabel());
+                }
+                if(frames.length){
+                    const sources=new Map(),costs=new Map();
+                    let layout=0,forced=0;
+                    for(const f of frames){
+                        layout+=f.layout;
+                        for(const s of f.scripts){
+                            forced+=s.forced;
+                            if(s.forced>0)costs.set(s.label,(costs.get(s.label)||0)+s.forced);
+                            sources.set(s.tag,(sources.get(s.tag)||0)+s.d);
+                        }
+                    }
+                    const top=[...sources].sort((a,b)=>b[1]-a[1]).slice(0,3);
+                    lines.push('慢帧布局阶段约 '+msText(layout)+'（每秒约 '+msText(layout*1000/ms)+'） · 脚本强制布局 '+msText(forced)+'（每秒约 '+msText(forced*1000/ms)+'）');
+                    if(top.length)lines.push('慢帧内脚本累计（含强制布局）',...top.map(([tag,d])=>'· '+tag+' '+msText(d)));
+                    else lines.push('没有可识别的脚本来源');
+                    if(costs.size)lines.push('强制布局较多的调用（已计入上方）',
+                        ...[...costs].sort((a,b)=>b[1]-a[1]).slice(0,2).map(([tag,t])=>'· '+tag+' '+msText(t)));
+                }
+                if(name==='聊天'&&initial){
+                    const end=chatStats();
+                    lines.push(firstMode,'聊天楼层 '+initial[0]+' → '+end[0]+' · 聊天内嵌页 '+initial[1]+' → '+end[1]);
+                    if(chatOnly&&added){
+                        const near=frames.filter(f=>bursts.some(([a,b])=>f.t<b&&f.t+f.d>a));
+                        lines.push('新增或重插 '+added+' 层'+(supportsFrames?' · 变动附近慢帧 '+near.length+' / '+frames.length+'（时间重合）':''));
+                    }
+                    const lastMode=basisLabel()+' · '+chatMode();
+                    if(firstMode!==lastMode)lines.push('结束时 '+lastMode);
+                    if(initial[0]!==end[0]||initial[1]!==end[1])lines.push('测试中内容数量有变化，对比时请留意。');
+                }
+                if(name==='预设'){
+                    const node=document.getElementById(lists[0].id);
+                    if(node)count=node.querySelectorAll(lists[0].row).length;
+                    const guard=hasHook('preset');
+                    lines.push('预设原样 · '+count+' 条 · 手柄检查 '+(guard?'已用':'跳过'));
+                    if(node?.closest('.bai-bai-preset-vue-list-host'))lines.push('柏宝箱列表 · 沿用原排序');
+                }
+            }
+            if(lines.length){
+                if(extOnly||bins.has('扩展')){
+                    lines.push('扩展绘制精简'+(settingsStyle?.isConnected?'开':'关')+' · 即时展开'+(panel.hasAttribute('data-ff-instant')?'开':'关'));
+                }
+                if(only||extOnly||bins.has('预设')||bins.has('扩展')){
+                    const [p,h]=panelTotals(), active=['bai','th'].filter(k=>touchApi(k)?.on).length;
+                    lines.push('面板减负 '+(active?'开 · '+active+' 项':'未接入或已关闭')+' · 延后测量 '+(p-panelBefore[0])+' 次 · 长按成立 '+(h-panelBefore[1])+' 次');
+                }
+                const time=new Date().toTimeString().slice(0,8);
+                rec.text=[time+' · 2.9.1 · '+(extOnly?'扩展专项':chatOnly?'聊天专项':only?'预设专项':'全局')+' · '+(cfg.enabled?(cfg.paint==='always'?'持续精简':'原样'):'优化关'),...lines,
+                    '略过排序检查 · 预设 '+(avoided.preset-counts.preset)+' / 正则 '+(avoided.regex-counts.regex),
+                    '节点 '+document.getElementsByTagName('*').length+' · 楼层 '+document.querySelectorAll('#chat > .mes').length+' · 内嵌页 '+document.querySelectorAll('iframe').length].join('\n');
+                records=records.concat(rec).slice(-2);show();note('');
+            }else{show();note(extOnly?'采样不足，请从其他扩展的标题或设置处开始上下滑动。':only?'采样不足，请从普通预设条目文字处开始滑动。':chatOnly?'采样不足，请在聊天正文上持续滑动。':'采样不足，请持续滑动。');}
+            renderStatus();
+        };
+    }
+    el('#ff-chat').onclick=()=>begin(false,true);
+    el('#ff-ext').onclick=()=>begin(false,false,true);
+    el('#ff-test').onclick=()=>begin(false);
+    el('#ff-only').onclick=()=>begin(true);
+    window.addEventListener('pagehide',()=>{finish?.(true);suspend();});
+    window.addEventListener('pageshow',e=>{if(e.persisted&&!lifecycle)start();});
+    sync();start();
+})();
+END_CLIENT
+(cd "$stage" && sha256sum -c - <<'END_CHECK'
+c8e719d26122341224a6b7e3679c6acde6689b1422b8b8391a644f9718662f91  manifest.json
+49774360da54f67f0d6232110e6e20a51d523efbf6e47d1cd49cf47b1dda51cd  index.js
+dee639b69c55a73330c4c957bba716a784a465474a67a62f6dc0f4c68e6ee1a0  pre.cjs
+797e1966e69809506f2d31db657006a19f01f3d1c47ac66df702d52fa36613ba  termux.bash
+END_CHECK
+)
+bash -n "$stage/termux.bash"
+node --check "$stage/pre.cjs"
+node --check "$stage/index.js"
+node - "$stage" "$action" <<'END_INSTALL'
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+const [, ,stage,action]=process.argv,home=process.env.HOME,root=process.cwd();
+const dest=path.join(root,'data/default-user/extensions/firefly-scroll');
+const kit=path.join(home,'.firefly290'),back=path.join(home,'.firefly-backups');
+const join=path.join,stat=f=>fs.lstatSync(f,{throwIfNoEntry:false});
+const read=f=>fs.readFileSync(f,'utf8');
+const move=fs.renameSync;
+const assert=(b,msg)=>{if(!b)throw new Error(msg)};
+const marker='# >>> Firefly Scroll 2.9.0 >>>';
+const block='\n'+marker+'\nif [ -n "${BASH_VERSION:-}" ] && [ -r "$HOME/.firefly290/termux.bash" ]; then\n    . "$HOME/.firefly290/termux.bash"\nfi\n# <<< Firefly Scroll 2.9.0 <<<\n';
+const profileNames=['.bash_profile','.bash_login','.profile'];
+let undo=[];
+function rename(from,to){
+    assert(!stat(to),'目标已存在，未覆盖 '+to);
+    move(from,to);undo.push(()=>move(to,from));
+}
+function checkDir(f){
+    assert(!stat(f)||stat(f).isDirectory(),'目录是链接或类型异常 '+f);
+}
+function info(dir){
+    checkDir(dir);
+    const f=join(dir,'manifest.json');
+    assert(stat(f)?.isFile() && stat(join(dir,'index.js'))?.isFile(),'流萤文件不完整 '+dir);
+    const m=JSON.parse(read(f));
+    assert(m.author==='Firefly Scroll','同名扩展，未覆盖');
+    return m.version;
+}
+function update(){
+    for(const dir of [kit,dest,back])checkDir(dir);
+    const restoring=action==='rollback'||action==='remove';
+    const current=stat(dest)?info(dest):null;
+    const meta=join(kit,'installation.json');
+    if(stat(kit))assert(stat(meta)?.isFile(),'启动目录冲突，未覆盖。');
+    const previous=stat(kit)?JSON.parse(read(meta)):null;
+    if(previous)assert(['2.9.0','2.9.1'].includes(previous.release)&&previous.root===root,'已有其他启动配置。');
+    if(restoring)assert(previous&&previous.release==='2.9.1'&&current==='2.9.1','未检测到本次安装，未修改。');
+    else if(previous)assert(current===previous.release,'扩展版本与启动配置不一致，未覆盖。');
+    const upgrade=previous?.release==='2.9.0';
+    const restoreKit=action==='rollback'&&previous?.previousKit===true;
+    const settings=previous?.settings??{};
+    const selected=profileNames.find(n=>stat(join(home,n)))||'.profile';
+    const names=new Set([...Object.keys(settings),...(restoring?[]:['.bashrc',selected])]);
+    const edits=[];
+    for(const n of restoreKit?[]:names){
+        assert([...profileNames,'.bashrc'].includes(n),'配置文件名异常');
+        const f=join(home,n),st=stat(f);
+        assert(!st||st.isFile()&&st.nlink===1,'启动配置为链接或类型异常，未修改 '+n);
+        const bytes=st?fs.readFileSync(f):Buffer.alloc(0),raw=bytes.toString('utf8');
+        assert(Buffer.from(raw).equals(bytes),'启动配置编码异常 '+n);
+        const stripped=raw.replace(block,(_,i)=>i>0 && raw[i-1]!=='\n' && raw.length>i+block.length && raw[i+block.length]!=='\n'?'\n':'');
+        assert(!stripped.includes(marker),'请先检查手动编辑过的流萤配置 '+n);
+        if(!restoring&&!(n in settings))settings[n]=!!st;
+        if(restoring&&raw!==stripped)edits.push({n,f,st,bytes,after:stripped||settings[n]?'keep':'delete',value:stripped});
+        if(!restoring&&raw===stripped)edits.push({n,f,st,bytes,after:'keep',value:raw+block});
+    }
+    if(!restoring&&previous&&!edits.length&&['pre.cjs','termux.bash','manifest.json','index.js'].every((name,i)=>{
+        const f=join(i<2?kit:dest,name);
+        return stat(f)?.isFile()&&read(f)===read(join(stage,name));
+    })){console.log('流萤 2.9.1 已安装，保留设置与上次备份。');return}
+    if(!stat(back))fs.mkdirSync(back,{mode:0o700});
+    const work=fs.mkdtempSync(join(back,'stable-'));
+    const next=join(work,'installation'),ext=join(work,'extension');
+    if(!restoring){
+        fs.mkdirSync(next);fs.mkdirSync(ext);
+        for(const n of ['pre.cjs','termux.bash'])fs.copyFileSync(join(stage,n),join(next,n));
+        for(const n of ['manifest.json','index.js'])fs.copyFileSync(join(stage,n),join(ext,n));
+        fs.writeFileSync(join(next,'installation.json'),JSON.stringify({root,release:'2.9.1',settings,previousKit:upgrade||!!previous?.previousKit,prior:previous&&!upgrade?previous.prior:current?path.basename(work):null}));
+    }
+    let saved;
+    if(action==='rollback'&&previous.prior){
+        assert(/^stable-[A-Za-z0-9]{6}$/.test(previous.prior),'备份编号异常');
+        checkDir(join(back,previous.prior));
+        saved=join(back,previous.prior,'firefly-scroll');info(saved);
+    }
+    let savedKit;
+    if(restoreKit){
+        assert(saved&&info(saved)==='2.9.0','未找到 2.9.0 备份。');
+        savedKit=join(back,previous.prior,'starter');
+        checkDir(savedKit);
+        for(const n of ['installation.json','termux.bash','pre.cjs'])assert(stat(join(savedKit,n))?.isFile(),'原启动配置不完整。');
+        const old=JSON.parse(read(join(savedKit,'installation.json')));
+        assert(old.release==='2.9.0'&&old.root===root,'旧启动配置不匹配。');
+    }
+    for(const {n,f,st,bytes,after,value} of edits){
+        if(st)fs.writeFileSync(join(work,n),bytes);
+        const temp=join(work,n+'.tmp');
+        fs.writeFileSync(temp,value);
+        fs.chmodSync(temp,st?st.mode&0o777:0o600);
+        assert(st?stat(f)?.ino===st.ino&&fs.readFileSync(f).equals(bytes):!stat(f),'启动文件已变更，已中止。');
+        if(after==='delete')fs.unlinkSync(f);else move(temp,f);
+        undo.push(()=>{if(st){fs.chmodSync(join(work,n),st.mode&0o777);move(join(work,n),f)}else fs.unlinkSync(f)});
+    }
+    if(stat(dest))rename(dest,join(work,'firefly-scroll'));
+    if(stat(kit))rename(kit,join(work,'starter'));
+    if(!restoring){rename(ext,dest);rename(next,kit)}
+    else if(saved){rename(saved,dest);if(savedKit)rename(savedKit,kit)}
+    undo=[];
+    console.log('备份目录 '+work);
+    if(restoring)console.log((saved?'流萤已回退。':'流萤已移出。')+(savedKit?'已恢复 2.9.0 启动配置，请重启酒馆。':'启动规则已移除，请新开 Termux 会话。'));
+    else console.log('流萤 2.9.1 正式版已安装。新会话请使用 cd ~/SillyTavern && node server.js');
+}
+try{update()}catch(e){
+    for(const f of undo.reverse())try{f()}catch(err){console.error('未能自动还原，请检查 ~/.firefly-backups',err.message)}
+    console.error('流萤 · '+e.message);
+    process.exitCode=1;
+}
+END_INSTALL
+if [[ $action == start ]]; then
+    umask "$mask"
+    NODE_ENV="${NODE_ENV:-production}" node --require "$HOME/.firefly290/pre.cjs" server.js "$@"
+fi
